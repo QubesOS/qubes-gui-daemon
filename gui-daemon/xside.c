@@ -1214,6 +1214,12 @@ static int paste_qubes_clipboard_using_qrexec(Ghandles * g) {
     return ret;
 }
 
+static void discard_vchan_data(libvchan_t *vchan, size_t len) {
+    char discard[256];
+
+    while (len > 0)
+        len -= read_data(vchan, discard, min(len, sizeof(discard)));
+}
 
 /* handle VM message: MSG_CLIPBOARD_DATA
  *  - checks if clipboard data was requested
@@ -1260,13 +1266,19 @@ static void handle_clipboard_data(Ghandles * g, unsigned int untrusted_len)
         exit(1);
     }
     /* now sanitized */
-    untrusted_data_sz = untrusted_len;
-    untrusted_data = malloc(untrusted_data_sz);
-    if (!untrusted_data) {
-        perror("malloc");
-        exit(1);
+    if (metadata.oversized_request) {
+        discard_vchan_data(g->vchan, untrusted_len);
+        untrusted_data = NULL;
+        untrusted_data_sz = 0;
+    } else {
+        untrusted_data_sz = untrusted_len;
+        untrusted_data = malloc(untrusted_data_sz);
+        if (!untrusted_data) {
+            perror("malloc");
+            exit(1);
+        }
+        read_data(g->vchan, untrusted_data, untrusted_data_sz);
     }
-    read_data(g->vchan, untrusted_data, untrusted_data_sz);
     if (!g->clipboard_requested) {
         free(untrusted_data);
         fprintf(stderr,
