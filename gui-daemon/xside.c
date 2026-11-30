@@ -1354,19 +1354,8 @@ static void handle_clipboard_data(Ghandles * g, unsigned int untrusted_len)
             "received clipboard data when not requested\n");
         return;
     }
-    if (metadata.oversized_request) {
-        free(untrusted_data);
-        metadata.successful = false;
-        clear_clipboard(&metadata);
-        return;
-    }
-    if (metadata.sent_size == 0) {
-        /* source vm clipboard is empty. clear .data and update .metadata */
-        free(untrusted_data);
-        metadata.successful = true;
-        clear_clipboard(&metadata);
-        return;
-    }
+    g->clipboard_requested = 0;
+
     inter_appviewer_lock(g, 1);
     clipboard_file_xevent_time = get_clipboard_xevent_timestamp(g->log_level > 0);
     /* X11 time is just 32-bit miliseconds counter, which make it wrap every
@@ -1381,6 +1370,17 @@ static void handle_clipboard_data(Ghandles * g, unsigned int untrusted_len)
     }
     /* grant group write */
     old_umask = umask(0007);
+    if (metadata.oversized_request) {
+        metadata.successful = false;
+        clear_clipboard(&metadata);
+        goto error;
+    }
+    if (metadata.sent_size == 0) {
+        /* source vm clipboard is empty. clear .data and update .metadata */
+        metadata.successful = true;
+        clear_clipboard(&metadata);
+        goto error;
+    }
     if (truncate(QUBES_CLIPBOARD_IMAGE_FILENAME, 0) && errno != ENOENT) {
         show_error_message(g, "secure copy: failed to truncate file " QUBES_CLIPBOARD_IMAGE_FILENAME);
         goto error;
@@ -1406,7 +1406,6 @@ static void handle_clipboard_data(Ghandles * g, unsigned int untrusted_len)
 error:
     umask(old_umask);
     inter_appviewer_lock(g, 0);
-    g->clipboard_requested = 0;
     free(untrusted_data);
 }
 
@@ -1480,12 +1479,8 @@ static void handle_clipboard_data_image(Ghandles * g, unsigned int untrusted_len
         fprintf(stderr, "received clipboard image data when not requested\n");
         return;
     }
-    if (metadata.oversized_request) {
-        free(untrusted_data);
-        metadata.successful = false;
-        clear_clipboard(&metadata);
-        return;
-    }
+    g->clipboard_requested = 0;
+
     inter_appviewer_lock(g, 1);
     clipboard_file_xevent_time = get_clipboard_xevent_timestamp(g->log_level > 0);
     if (clipboard_file_xevent_time - g->clipboard_xevent_time < (1UL<<31)) {
@@ -1497,6 +1492,13 @@ static void handle_clipboard_data_image(Ghandles * g, unsigned int untrusted_len
     }
     /* grant group write */
     old_umask = umask(0007);
+
+    if (metadata.oversized_request) {
+        metadata.successful = false;
+        clear_clipboard(&metadata);
+        goto error;
+    }
+
     if (truncate(QUBES_CLIPBOARD_FILENAME, 0) && errno != ENOENT) {
         show_error_message(g, "secure copy: failed to truncate file " QUBES_CLIPBOARD_FILENAME);
         goto error;
@@ -1522,7 +1524,6 @@ static void handle_clipboard_data_image(Ghandles * g, unsigned int untrusted_len
 error:
     umask(old_umask);
     inter_appviewer_lock(g, 0);
-    g->clipboard_requested = 0;
     free(untrusted_data);
 }
 
