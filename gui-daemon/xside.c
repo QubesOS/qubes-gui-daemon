@@ -1283,6 +1283,7 @@ static void handle_clipboard_data(Ghandles * g, unsigned int untrusted_len)
         /* some other clipboard operation happened in the meantime, discard
          * request */
         inter_appviewer_lock(g, 0);
+        free(untrusted_data);
         fprintf(stderr,
             "received clipboard data after some other clipboard op, discarding\n");
         return;
