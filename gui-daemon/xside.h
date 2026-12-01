@@ -229,7 +229,7 @@ struct _global_handles {
     struct genlist *wid2windowdata;
     /* counters and other state */
     int clipboard_requested;    /* if clippoard content was requested by dom0 */
-    Time clipboard_xevent_time;  /* timestamp of keypress which triggered last copy/paste */
+    Time last_copy_xevent_time;  /* timestamp of keypress which triggered last copy */
     Window time_win; /* Window to set _NET_WM_USER_TIME on */
     /* signal was caught */
     int volatile reload_requested;
