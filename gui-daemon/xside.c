@@ -981,18 +981,29 @@ static void clear_clipboard(struct clipboard_metadata *metadata) {
     save_clipboard_source_vmname("");
 }
 
+enum get_clipboard_xevent_result {
+    METADATA_NO_FILE,
+    METADATA_OKAY,
+    METADATA_ERROR
+};
+
 /* caller must take inter_appviewer_lock first */
-static Time get_clipboard_xevent_timestamp(bool logging) {
+static enum get_clipboard_xevent_result
+get_clipboard_xevent_timestamp(bool logging, Time *out_time) {
     struct clipboard_metadata metadata = {0};
     FILE *file;
 
     /* do not do a detailed logging for metadata parsing. handle non-existent
      * .metadata file independently here */
     file = fopen(QUBES_CLIPBOARD_FILENAME ".metadata", "r");
-    if (!file) {
+    if (!file && errno == ENOENT) {
         if (logging)
             perror("Can not get xevent timestamp from non-existent " QUBES_CLIPBOARD_FILENAME ".metadata");
-        return 0;
+        return METADATA_NO_FILE;
+    } else if (!file) {
+        if (logging)
+            perror("Failed to open " QUBES_CLIPBOARD_FILENAME ".metadata");
+        return METADATA_ERROR;
     } else {
        fclose(file);
     }
@@ -1000,9 +1011,10 @@ static Time get_clipboard_xevent_timestamp(bool logging) {
     if (!load_clipboard_metadata(&metadata, logging)) {
         if (logging)
             perror("Can not get xevent timestamp from " QUBES_CLIPBOARD_FILENAME ".metadata");
-        return 0;
+        return METADATA_ERROR;
     } else {
-        return metadata.xevent_timestamp;
+        *out_time = metadata.xevent_timestamp;
+        return METADATA_OKAY;
     }
 }
 
@@ -1287,21 +1299,27 @@ static void handle_clipboard_data(Ghandles * g, unsigned int untrusted_len)
     }
     g->clipboard_requested = 0;
 
-    inter_appviewer_lock(g, 1);
-    clipboard_file_xevent_time = get_clipboard_xevent_timestamp(g->log_level > 0);
-    /* X11 time is just 32-bit miliseconds counter, which make it wrap every
-     * ~50 days - something that is realistic. Handle that wrapping too. */
-    if (clipboard_file_xevent_time - g->last_copy_xevent_time < (1UL<<31)) {
-        /* some other clipboard operation happened in the meantime, discard
-         * request */
-        inter_appviewer_lock(g, 0);
-        free(untrusted_data);
-        fprintf(stderr,
-            "received clipboard data after some other clipboard op, discarding\n");
-        return;
-    }
     /* grant group write */
     old_umask = umask(0007);
+
+    inter_appviewer_lock(g, 1);
+    switch (get_clipboard_xevent_timestamp(g->log_level > 0, &clipboard_file_xevent_time)) {
+        case METADATA_NO_FILE:
+            /* no other operation happened yet */
+            break;
+        case METADATA_ERROR:
+            /* error already logged */
+            goto error;
+        case METADATA_OKAY:
+            /* X11 time is just 32-bit miliseconds counter, which make it wrap
+             * every ~50 days - something that is realistic. Handle that
+             * wrapping too. */
+            if (clipboard_file_xevent_time - g->last_copy_xevent_time < (1UL<<31)) {
+                fprintf(stderr,
+                    "received clipboard data after some other clipboard op, discarding\n");
+                goto error;
+            }
+    }
     if (metadata.oversized_request) {
         metadata.successful = false;
         clear_clipboard(&metadata);
@@ -1584,16 +1602,26 @@ static int is_special_keypress(Ghandles * g, const XKeyEvent * ev, XID remote_wi
         if (ev->type != KeyPress)
             return 1;
         inter_appviewer_lock(g, 1);
-        clipboard_file_xevent_time = get_clipboard_xevent_timestamp(g->log_level > 0);
-        /* X11 time is just 32-bit miliseconds counter, which make it wrap every
-         * ~50 days - something that is realistic. Handle that wrapping too. */
-        if (clipboard_file_xevent_time - ev->time < (1UL<<31)) {
-            /* some other clipboard operation happened in the meantime, discard
-             * request */
-            inter_appviewer_lock(g, 0);
-            fprintf(stderr,
-                    "received clipboard xevent after some other clipboard op, discarding\n");
-            return 1;
+        switch (get_clipboard_xevent_timestamp(g->log_level > 0, &clipboard_file_xevent_time)) {
+            case METADATA_NO_FILE:
+                /* no other operation happened yet */
+                break;
+            case METADATA_ERROR:
+                /* error already logged */
+                inter_appviewer_lock(g, 0);
+                return 1;
+            case METADATA_OKAY:
+                /* X11 time is just 32-bit miliseconds counter, which make it wrap
+                 * every ~50 days - something that is realistic. Handle that
+                 * wrapping too. */
+                if (clipboard_file_xevent_time - ev->time < (1UL<<31)) {
+                    /* some other clipboard operation happened in the meantime,
+                     * discard request */
+                    inter_appviewer_lock(g, 0);
+                    fprintf(stderr,
+                            "received clipboard xevent after some other clipboard op, discarding\n");
+                    return 1;
+                }
         }
         if (!evaluate_clipboard_policy(g)) {
             inter_appviewer_lock(g, 0);
