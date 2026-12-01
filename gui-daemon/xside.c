@@ -703,7 +703,7 @@ static void mkghandles(Ghandles * g)
     g->root_height = attr.height;
     g->context = XCreateGC(g->display, g->root_win, 0, NULL);
     g->clipboard_requested = 0;
-    g->clipboard_xevent_time = 0;
+    g->last_copy_xevent_time = 0;
     intern_global_atoms(g);
     if (!g->context || xcb_request_check(g->cb_connection, cookie)) {
         fprintf(stderr, "Failed to create global graphics context!\n");
@@ -1008,14 +1008,14 @@ static Time get_clipboard_xevent_timestamp(bool logging) {
 
 /* fetch clippboard content from file */
 /* lock already taken in is_special_keypress() */
-static void get_qubes_clipboard(Ghandles *g, char **data, int *len)
+static void get_qubes_clipboard(Ghandles *g, char **data, int *len, Time ev_time)
 {
     FILE *file;
     *len = 0;
     struct clipboard_metadata metadata = {0};
     strcpy(metadata.vmname, g->vmname);
     metadata.paste_action = true;
-    metadata.xevent_timestamp = g->clipboard_xevent_time;
+    metadata.xevent_timestamp = ev_time;
     metadata.buffer_size = g->clipboard_buffer_size;
     metadata.protocol_version_vmside = g->protocol_version;
     metadata.protocol_version_xside = PROTOCOL_VERSION(
@@ -1158,7 +1158,7 @@ static int fetch_qubes_clipboard_using_qrexec(Ghandles * g) {
     strcpy(metadata.vmname, g->vmname);
     metadata.copy_action = true;
     metadata.qrexec_clipboard = true;
-    metadata.xevent_timestamp = g->clipboard_xevent_time;
+    metadata.xevent_timestamp = g->last_copy_xevent_time;
     metadata.buffer_size = g->clipboard_buffer_size;
     metadata.protocol_version_vmside = g->protocol_version;
     metadata.protocol_version_xside = PROTOCOL_VERSION(
@@ -1168,7 +1168,7 @@ static int fetch_qubes_clipboard_using_qrexec(Ghandles * g) {
     ret = run_clipboard_rpc(g, CLIPBOARD_COPY);
     if (ret) {
         save_clipboard_source_vmname(g->vmname);
-        save_clipboard_file_xevent_timestamp(g->clipboard_xevent_time);
+        save_clipboard_file_xevent_timestamp(g->last_copy_xevent_time);
         metadata.successful = true;
         save_clipboard_metadata(&metadata);
     } else {
@@ -1181,14 +1181,14 @@ static int fetch_qubes_clipboard_using_qrexec(Ghandles * g) {
 }
 
 /* lock already taken in is_special_keypress() */
-static int paste_qubes_clipboard_using_qrexec(Ghandles * g) {
+static int paste_qubes_clipboard_using_qrexec(Ghandles * g, Time ev_time) {
     struct stat statbuf;
     int ret;
     struct clipboard_metadata metadata = {0};
     strcpy(metadata.vmname, g->vmname);
     metadata.paste_action = true;
     metadata.qrexec_clipboard = true;
-    metadata.xevent_timestamp = g->clipboard_xevent_time;
+    metadata.xevent_timestamp = ev_time;
     metadata.buffer_size = g->clipboard_buffer_size;
     metadata.protocol_version_vmside = g->protocol_version;
     metadata.protocol_version_xside = PROTOCOL_VERSION(
@@ -1236,7 +1236,7 @@ static void handle_clipboard_data(Ghandles * g, unsigned int untrusted_len)
     struct clipboard_metadata metadata = {0};
     strcpy(metadata.vmname, g->vmname);
     metadata.copy_action = true;
-    metadata.xevent_timestamp = g->clipboard_xevent_time;
+    metadata.xevent_timestamp = g->last_copy_xevent_time;
     metadata.sent_size = untrusted_len;
     metadata.buffer_size = g->clipboard_buffer_size;
     metadata.protocol_version_vmside = g->protocol_version;
@@ -1291,7 +1291,7 @@ static void handle_clipboard_data(Ghandles * g, unsigned int untrusted_len)
     clipboard_file_xevent_time = get_clipboard_xevent_timestamp(g->log_level > 0);
     /* X11 time is just 32-bit miliseconds counter, which make it wrap every
      * ~50 days - something that is realistic. Handle that wrapping too. */
-    if (clipboard_file_xevent_time - g->clipboard_xevent_time < (1UL<<31)) {
+    if (clipboard_file_xevent_time - g->last_copy_xevent_time < (1UL<<31)) {
         /* some other clipboard operation happened in the meantime, discard
          * request */
         inter_appviewer_lock(g, 0);
@@ -1328,7 +1328,7 @@ static void handle_clipboard_data(Ghandles * g, unsigned int untrusted_len)
         goto error;
     }
     save_clipboard_source_vmname(g->vmname);
-    save_clipboard_file_xevent_timestamp(g->clipboard_xevent_time);
+    save_clipboard_file_xevent_timestamp(g->last_copy_xevent_time);
     metadata.successful = true;
     save_clipboard_metadata(&metadata);
 error:
@@ -1561,7 +1561,7 @@ static int is_special_keypress(Ghandles * g, const XKeyEvent * ev, XID remote_wi
         && ev->keycode == XKeysymToKeycode(g->display, g->copy_seq_key)) {
         if (ev->type != KeyPress)
             return 1;
-        g->clipboard_xevent_time = ev->time;
+        g->last_copy_xevent_time = ev->time;
         if (g->qrexec_clipboard) {
             int ret = fetch_qubes_clipboard_using_qrexec(g);
             if (g->log_level > 0)
@@ -1600,14 +1600,14 @@ static int is_special_keypress(Ghandles * g, const XKeyEvent * ev, XID remote_wi
             return 1;
         }
         if (g->qrexec_clipboard) {
-            int ret = paste_qubes_clipboard_using_qrexec(g);
+            int ret = paste_qubes_clipboard_using_qrexec(g, ev->time);
             if (g->log_level > 0)
                 fprintf(stderr, "secure paste: %s\n", ret?"success":"failed");
         } else {
             hdr.type = MSG_CLIPBOARD_DATA;
             if (g->log_level > 0)
                 fprintf(stderr, "secure paste\n");
-            get_qubes_clipboard(g, &data, &len);
+            get_qubes_clipboard(g, &data, &len, ev->time);
             if (len > 0) {
                 /* MSG_CLIPBOARD_DATA used to use the window field to pass the length
                    of the blob, be aware when working with old implementations. */
