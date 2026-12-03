@@ -4717,6 +4717,7 @@ static void parse_cmdline(Ghandles * g, int argc, char **argv)
             break;
         case 'l':
             g->label_index = strtoul(optarg, NULL, 0);
+            g->label_index_from_cmdline = true;
             break;
         case 'i':
             g->cmdline_icon = optarg;
@@ -4850,6 +4851,7 @@ static void load_default_config_values(Ghandles * g)
     g->window_background_color_pre_parse = "white";
     g->frame_color = NULL;
     g->color_from_cmdline = false;
+    g->label_index_from_cmdline = false;
 }
 
 // parse string describing key sequence like Ctrl-Alt-c
@@ -5014,6 +5016,14 @@ static void parse_vm_config(Ghandles * g, config_setting_t * group)
             exit(1);
         }
         g->ebuf_max_delay = delay_val;
+    }
+
+    if ((setting = config_setting_get_member(group, "label_index"))) {
+        int label_val = config_setting_get_int(setting);
+        if (g->label_index_from_cmdline) {
+            errx(1, "Cannot specify label index in both command line and config file");
+        }
+        g->label_index = label_val;
     }
 
     if ((setting = config_setting_get_member(group, "color"))) {

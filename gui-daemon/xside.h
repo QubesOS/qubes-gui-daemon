@@ -221,6 +221,7 @@ struct _global_handles {
     unsigned long *icon_data; /* loaded icon image, ready for _NEW_WM_ICON property */
     int icon_data_len; /* size of icon_data, in sizeof(*icon_data) units */
     int label_index;    /* label (frame color) hint for WM */
+    bool label_index_from_cmdline; /* true if label index was set on command line */
     struct windowdata *screen_window; /* window of whole VM screen */
     struct extra_prop extra_props[MAX_EXTRA_PROPS];
     /* lists of windows: */
