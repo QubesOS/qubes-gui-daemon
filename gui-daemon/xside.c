@@ -716,7 +716,7 @@ static void mkghandles(Ghandles * g)
     XSelectInput(g->display, g->root_win, PropertyChangeMask | StructureNotifyMask);
     update_work_area(g);
     /* create graphical contexts */
-    get_frame_gc(g, g->cmdline_color ? g->cmdline_color : "red");
+    get_frame_gc(g, g->frame_color ? g->frame_color : "red");
     if (g->trayicon_mode == TRAY_BACKGROUND)
         init_tray_bg(g);
     else if (g->trayicon_mode == TRAY_TINT)
@@ -4712,7 +4712,8 @@ static void parse_cmdline(Ghandles * g, int argc, char **argv)
             break;
         }
         case 'c':
-            g->cmdline_color = optarg;
+            g->frame_color = optarg;
+            g->color_from_cmdline = true;
             break;
         case 'l':
             g->label_index = strtoul(optarg, NULL, 0);
@@ -4847,6 +4848,8 @@ static void load_default_config_values(Ghandles * g)
     g->trayicon_tint_reduce_saturation = 0;
     g->trayicon_tint_whitehack = 0;
     g->window_background_color_pre_parse = "white";
+    g->frame_color = NULL;
+    g->color_from_cmdline = false;
 }
 
 // parse string describing key sequence like Ctrl-Alt-c
@@ -5011,6 +5014,23 @@ static void parse_vm_config(Ghandles * g, config_setting_t * group)
             exit(1);
         }
         g->ebuf_max_delay = delay_val;
+    }
+
+    if ((setting = config_setting_get_member(group, "color"))) {
+        const char *color_str = config_setting_get_string(setting);
+        if (color_str) {
+            if (g->color_from_cmdline) {
+                errx(1, "Cannot specify frame color in both command line and config file");
+            }
+            if (!g->color_from_cmdline && g->frame_color) {
+                free(g->frame_color);
+            }
+            g->frame_color = strdup(color_str);
+            if (!g->frame_color) {
+                perror("strdup");
+                exit(1);
+            }
+        }
     }
 }
 

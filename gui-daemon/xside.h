@@ -214,7 +214,8 @@ struct _global_handles {
     int target_domid;        /* Xen domain id (VM) - can differ from domid when GUI is stubdom */
     uint32_t protocol_version;  /* Negotiated protocol version.  Must be uint32_t
                                    as it is used as a protocol message. */
-    char *cmdline_color;    /* color of frame */
+    char *frame_color;      /* color of frame */
+    bool color_from_cmdline; /* true if frame color was set on command line */
     uint32_t label_color_rgb; /* color of the frame in RGB */
     char *cmdline_icon;    /* icon hint for WM */
     unsigned long *icon_data; /* loaded icon image, ready for _NEW_WM_ICON property */
