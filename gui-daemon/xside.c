@@ -923,7 +923,7 @@ static bool load_clipboard_metadata(struct clipboard_metadata *metadata, bool lo
             open_braces--;
             continue;
         }
-        if (sscanf(line, "\"%[A-Za-z0-9_-]\":%[\"A-Za-z0-9_-]", key, value) != 2) {
+        if (sscanf(line, "\"%[A-Za-z0-9_-]\":%[\"A-Za-z0-9_.-]", key, value) != 2) {
             fprintf (stderr, "Failed to parse clipboard metadata line: %s\n", line);
             return false;
         }
