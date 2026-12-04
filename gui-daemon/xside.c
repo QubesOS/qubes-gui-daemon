@@ -3604,22 +3604,20 @@ static void handle_map(Ghandles * g, struct windowdata *vm_window)
         && force_on_screen(g, vm_window, override_redirect_padding,
                            "handle_map"))
         moveresize_vm_window(g, vm_window, false);
+    vm_window->is_mapped = 1;
+
+    (void) XMapWindow(g->display, vm_window->local_winid);
+
     if (vm_window->override_redirect) {
         /* force window update to draw colorful frame, even when VM have not
          * sent any content yet */
         do_shm_update(g, vm_window, 0, 0, vm_window->width, vm_window->height);
-    }
-
-    vm_window->is_mapped = 1;
-    (void) XMapWindow(g->display, vm_window->local_winid);
-
-    if (vm_window->override_redirect) {
         if (restack_windows(g, vm_window) == -1) {
             // Ensure override redirect window is raised after mapping
             // But only if no screensaver is active
             XRaiseWindow(g->display, vm_window->local_winid);
-            XFlush(g->display);  // Ensure raise takes effect immediately
         }
+        XFlush(g->display);  // Ensure redraw and raise takes effect immediately
     }
 }
 
