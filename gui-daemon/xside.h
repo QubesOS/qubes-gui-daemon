@@ -217,7 +217,8 @@ struct _global_handles {
     char *frame_color;      /* color of frame */
     bool color_from_cmdline; /* true if frame color was set on command line */
     uint32_t label_color_rgb; /* color of the frame in RGB */
-    char *cmdline_icon;    /* icon hint for WM */
+    char *icon;          /* icon hint or path for WM */
+    bool icon_from_cmdline; /* true if icon was set on command line */
     unsigned long *icon_data; /* loaded icon image, ready for _NEW_WM_ICON property */
     int icon_data_len; /* size of icon_data, in sizeof(*icon_data) units */
     int label_index;    /* label (frame color) hint for WM */

@@ -133,7 +133,7 @@ static void show_message(Ghandles *g, const char *prefix, const char *msg,
         return;
     }
     snprintf(message, sizeof message, "%s(%s): %s", prefix, g->vmname, msg);
-    notify = notify_notification_new(prefix, message, g->cmdline_icon);
+    notify = notify_notification_new(prefix, message, g->icon);
     notify_notification_set_timeout(notify, timeout);
     if (!notify_notification_show(notify, NULL)) {
         fprintf(stderr, "Failed to send notification\n");
@@ -413,9 +413,9 @@ static Window mkwindow(Ghandles * g, struct windowdata *vm_window)
         // perhaps set also icon_pixmap property in WM_HINTS (two Pixmaps -
         // icon and the mask), but hopefully all window managers supports
         // _NET_WM_ICON
-    } else if (g->cmdline_icon) {
+    } else if (g->icon) {
         XClassHint class_hint =
-            { g->cmdline_icon, g->cmdline_icon };
+            { g->icon, g->icon };
         XSetClassHint(g->display, child_win, &class_hint);
     }
     // Set '_QUBES_LABEL' property so that Window Manager can read it and draw proper decoration
@@ -737,10 +737,10 @@ static void mkghandles(Ghandles * g)
     g->use_kdialog = getenv("KDE_SESSION_UID") ? 1 : 0;
     g->icon_data = NULL;
     g->icon_data_len = 0;
-    if (g->cmdline_icon && g->cmdline_icon[0] == '/') {
+    if (g->icon && g->icon[0] == '/') {
         /* in case of error g->icon_data will remain NULL so cmdline_icon will
          * be used instead (as icon label) */
-        g->icon_data = load_png(g->cmdline_icon, &g->icon_data_len);
+        g->icon_data = load_png(g->icon, &g->icon_data_len);
         if (g->icon_data)
             fprintf(stderr, "Icon size: %lux%lu\n", g->icon_data[0], g->icon_data[1]);
     }
@@ -4720,7 +4720,8 @@ static void parse_cmdline(Ghandles * g, int argc, char **argv)
             g->label_index_from_cmdline = true;
             break;
         case 'i':
-            g->cmdline_icon = optarg;
+            g->icon = optarg;
+            g->icon_from_cmdline = true;
             break;
         case 'q':
             if (g->log_level > 0)
@@ -4851,6 +4852,8 @@ static void load_default_config_values(Ghandles * g)
     g->window_background_color_pre_parse = "white";
     g->frame_color = NULL;
     g->color_from_cmdline = false;
+    g->icon = NULL;
+    g->icon_from_cmdline = false;
     g->label_index_from_cmdline = false;
 }
 
@@ -5016,6 +5019,23 @@ static void parse_vm_config(Ghandles * g, config_setting_t * group)
             exit(1);
         }
         g->ebuf_max_delay = delay_val;
+    }
+
+    if ((setting = config_setting_get_member(group, "icon"))) {
+        const char *icon_str = config_setting_get_string(setting);
+        if (icon_str) {
+            if (g->icon_from_cmdline) {
+                errx(1, "Cannot specify icon in both command line and config file");
+            }
+            if (!g->icon_from_cmdline && g->icon) {
+                free(g->icon);
+            }
+            g->icon = strdup(icon_str);
+            if (!g->icon) {
+                perror("strdup");
+                exit(1);
+            }
+        }
     }
 
     if ((setting = config_setting_get_member(group, "label_index"))) {
