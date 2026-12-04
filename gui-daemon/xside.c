@@ -912,7 +912,7 @@ static bool load_clipboard_metadata(struct clipboard_metadata *metadata, bool lo
         if (strlen(line) == 0) continue;
         if (line[strlen(line) - 1] != '\n') {
             fprintf (stderr, "Clipboard metadata line over 255 characters: %s...\n", line);
-            return false;
+            break;
         }
         line[strlen(line) - 1] = 0;   // remove the trailing `\n` for easy parsing
         if (strcmp(line, "") == 0) continue;
@@ -928,7 +928,7 @@ static bool load_clipboard_metadata(struct clipboard_metadata *metadata, bool lo
         }
         if (sscanf(line, "\"%[A-Za-z0-9_-]\":%[\"A-Za-z0-9_.-]", key, value) != 2) {
             fprintf (stderr, "Failed to parse clipboard metadata line: %s\n", line);
-            return false;
+            break;
         }
         if (strcmp(key, "vmname") == 0) {
             /* value should be less than allowed maximum vmlenght + 2
@@ -939,7 +939,7 @@ static bool load_clipboard_metadata(struct clipboard_metadata *metadata, bool lo
                 (value[0] != '"') ||
                 (value[vlen - 1] != '"')) {
                     fprintf (stderr, "Clipboard vmname value should be less than 32 characters and between double-quotes: %s\n", line);
-                    return false;
+                    break;
             }
             strncpy (metadata->vmname, value + 1, strlen(value) - 2);
             continue;
@@ -949,7 +949,7 @@ static bool load_clipboard_metadata(struct clipboard_metadata *metadata, bool lo
         long unsigned int dummy;
         if (sscanf(value, "%lu", &dummy) != 1) {
             fprintf (stderr, "Failed to parse clipboard metadata: key=%s, value=%s\n", key, value);
-            return false;
+            break;
         }
 
         if (strcmp(key, "xevent_timestamp") == 0) {
