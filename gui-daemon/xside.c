@@ -824,7 +824,7 @@ static struct windowdata *check_nonmanaged_window(Ghandles * g, XID id)
 }
 
 /* caller must take inter_appviewer_lock first. for legacy applications */
-static void save_clipboard_file_xevent_timestamp(Time timestamp) {
+static void save_clipboard_file_xevent_timestamp(uint32_t timestamp) {
     FILE *file;
     mode_t old_umask;
 
@@ -835,7 +835,7 @@ static void save_clipboard_file_xevent_timestamp(Time timestamp) {
         perror("open " QUBES_CLIPBOARD_FILENAME ".xevent");
         exit(1);
     }
-    fprintf(file, "%lu\n", timestamp);
+    fprintf(file, "%" PRIu32 "\n", timestamp);
     fclose(file);
     umask(old_umask);
 }
@@ -873,7 +873,7 @@ static void save_clipboard_metadata(struct clipboard_metadata *metadata) {
      * Keys always inside "" (double-quotes). vmname value is also inside "" */
     fprintf(file, "{\n");
     fprintf(file, "\"vmname\":\"%s\",\n", metadata->vmname);
-    fprintf(file, "\"xevent_timestamp\":%lu,\n", metadata->xevent_timestamp);
+    fprintf(file, "\"xevent_timestamp\":%" PRIu32 ",\n", metadata->xevent_timestamp);
     fprintf(file, "\"successful\":%d,\n", metadata->successful);
     fprintf(file, "\"copy_action\":%d,\n", metadata->copy_action);
     fprintf(file, "\"paste_action\":%d,\n", metadata->paste_action);
@@ -1014,7 +1014,7 @@ enum get_clipboard_xevent_result {
 
 /* caller must take inter_appviewer_lock first */
 static enum get_clipboard_xevent_result
-get_clipboard_xevent_timestamp(bool logging, Time *out_time) {
+get_clipboard_xevent_timestamp(bool logging, uint32_t *out_time) {
     struct clipboard_metadata metadata = {0};
     FILE *file;
 
@@ -1045,7 +1045,7 @@ get_clipboard_xevent_timestamp(bool logging, Time *out_time) {
 
 /* fetch clippboard content from file */
 /* lock already taken in is_special_keypress() */
-static void get_qubes_clipboard(Ghandles *g, char **data, int *len, Time ev_time)
+static void get_qubes_clipboard(Ghandles *g, char **data, int *len, uint32_t ev_time)
 {
     FILE *file;
     *len = 0;
@@ -1129,7 +1129,7 @@ static bool clipboard_holds_image(bool logging, unsigned int *width, unsigned in
 
 /* caller must take inter_appviewer_lock first */
 static void get_qubes_clipboard_image(Ghandles *g, char **data, int *len,
-        unsigned int width, unsigned int height, Time ev_time)
+        unsigned int width, unsigned int height, uint32_t ev_time)
 {
     FILE *file;
     size_t expected = (size_t)width * height * 4;
@@ -1285,7 +1285,7 @@ static int fetch_qubes_clipboard_using_qrexec(Ghandles * g) {
 }
 
 /* lock already taken in is_special_keypress() */
-static int paste_qubes_clipboard_using_qrexec(Ghandles * g, Time ev_time) {
+static int paste_qubes_clipboard_using_qrexec(Ghandles * g, uint32_t ev_time) {
     struct stat statbuf;
     int ret;
     struct clipboard_metadata metadata = {0};
@@ -1334,7 +1334,7 @@ static void handle_clipboard_data(Ghandles * g, unsigned int untrusted_len)
     FILE *file;
     char *untrusted_data;
     size_t untrusted_data_sz;
-    Time clipboard_file_xevent_time;
+    uint32_t clipboard_file_xevent_time;
     mode_t old_umask;
 
     struct clipboard_metadata metadata = {0};
@@ -1406,7 +1406,7 @@ static void handle_clipboard_data(Ghandles * g, unsigned int untrusted_len)
             /* X11 time is just 32-bit miliseconds counter, which make it wrap
              * every ~50 days - something that is realistic. Handle that
              * wrapping too. */
-            if (clipboard_file_xevent_time - g->last_copy_xevent_time < (1UL<<31)) {
+            if (clipboard_file_xevent_time - g->last_copy_xevent_time < (1U<<31)) {
                 fprintf(stderr,
                     "received clipboard data after some other clipboard op, discarding\n");
                 goto error;
@@ -1460,7 +1460,7 @@ static void handle_clipboard_data_image(Ghandles * g, unsigned int untrusted_len
     char *untrusted_data;
     size_t untrusted_data_sz;
     struct msg_clipboard_image untrusted_img;
-    Time clipboard_file_xevent_time;
+    uint32_t clipboard_file_xevent_time;
     mode_t old_umask;
 
     struct clipboard_metadata metadata = {0};
@@ -1545,7 +1545,7 @@ static void handle_clipboard_data_image(Ghandles * g, unsigned int untrusted_len
             /* X11 time is just 32-bit miliseconds counter, which make it wrap
              * every ~50 days - something that is realistic. Handle that
              * wrapping too. */
-            if (clipboard_file_xevent_time - g->last_copy_xevent_time < (1UL<<31)) {
+            if (clipboard_file_xevent_time - g->last_copy_xevent_time < (1U<<31)) {
                 fprintf(stderr,
                         "received clipboard image after some other clipboard op, discarding\n");
                 goto error;
@@ -1810,7 +1810,7 @@ static int is_special_keypress(Ghandles * g, const XKeyEvent * ev, XID remote_wi
     struct msg_hdr hdr;
     char *data;
     int len;
-    Time clipboard_file_xevent_time;
+    uint32_t clipboard_file_xevent_time;
 
     /* copy */
     if (((int)ev->state & SPECIAL_KEYS_MASK) == g->copy_seq_mask
@@ -1852,7 +1852,7 @@ static int is_special_keypress(Ghandles * g, const XKeyEvent * ev, XID remote_wi
                 /* X11 time is just 32-bit miliseconds counter, which make it wrap
                  * every ~50 days - something that is realistic. Handle that
                  * wrapping too. */
-                if (clipboard_file_xevent_time - ev->time < (1UL<<31)) {
+                if (clipboard_file_xevent_time - (uint32_t)ev->time < (1U<<31)) {
                     /* some other clipboard operation happened in the meantime,
                      * discard request */
                     inter_appviewer_lock(g, 0);

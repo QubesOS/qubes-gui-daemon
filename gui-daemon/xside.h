@@ -229,7 +229,7 @@ struct _global_handles {
     struct genlist *wid2windowdata;
     /* counters and other state */
     int clipboard_requested;    /* if clippoard content was requested by dom0 */
-    Time last_copy_xevent_time;  /* timestamp of keypress which triggered last copy */
+    uint32_t last_copy_xevent_time;  /* timestamp of keypress which triggered last copy */
     Window time_win; /* Window to set _NET_WM_USER_TIME on */
     /* signal was caught */
     int volatile reload_requested;
@@ -347,7 +347,7 @@ static inline void put_shm_image(
  * Refer to https://www.qubes-os.org/doc/gui/ for detailed description. */
 struct clipboard_metadata {
     char vmname[32];            /* VM which global clipboard was copied from or pasted to */
-    Time xevent_timestamp;      /* timestamp of keypress which triggered copy or paste event */
+    uint32_t xevent_timestamp;      /* timestamp of keypress which triggered copy or paste event */
     bool successful;            /* if operation was successful */
     bool copy_action;           /* if it was a copy action */
     bool paste_action;          /* if it was a paste action */
