@@ -25,6 +25,7 @@
 #define _GNU_SOURCE 1
 #include <stdio.h>
 #include <inttypes.h>
+#include <ctype.h>
 #include <stdlib.h>
 #include <err.h>
 #include <sys/types.h>
@@ -4582,32 +4583,29 @@ static void parse_cmdline_prop(Ghandles *g) {
             *(Atom*)g->extra_props[prop_num].data = value_a;
             g->extra_props[prop_num].nelements = 1;
         } else if (strcmp(type, "c") == 0) {
-            char *value_tok;
-            long *value_c;
-            int nelements, i;
+            char *value_tok, *endptr;
+            unsigned long *value_c = NULL;
+            int nelements = 0;
 
-            nelements = 1;
-            for (i = 0; value[i] != '\0'; i++)
-                if (value[i] == ',')
-                    nelements++;
+            while ((value_tok = strsep(&value, ",")) != NULL) {
+                const char *p = value_tok;
+                unsigned long val;
 
-            value_c = malloc(nelements * 4);
-            if (!value_c) {
-                fprintf(stderr, "Out of memory\n");
-                exit(1);
-            }
-            i = 0;
-            while ((value_tok = strtok(value, ","))) {
+                while (isspace((unsigned char)*p))
+                    p++;
                 errno = 0;
-                value_c[i] = strtoul(value_tok, NULL, 0);
-                if (errno) {
-                    perror("strtoul");
-                    exit(1);
-                }
-                i++;
-                value = NULL;
+                val = strtoul(p, &endptr, 0);
+                while (isspace((unsigned char)*endptr))
+                    endptr++;
+                if (errno || *p == '-' || endptr == p ||
+                        *endptr != '\0' || val > UINT32_MAX)
+                    errx(1, "Invalid cardinal value in -p argument: '%s'",
+                         value_tok);
+                value_c = reallocarray(value_c, nelements + 1, sizeof(*value_c));
+                if (!value_c)
+                    err(1, "reallocarray");
+                value_c[nelements++] = val;
             }
-            assert(i == nelements);
             g->extra_props[prop_num].type = XA_CARDINAL;
             g->extra_props[prop_num].format = 32;
             g->extra_props[prop_num].data = (char*)value_c;
