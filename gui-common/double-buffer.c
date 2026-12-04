@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 
+#include <qubes-gui-protocol.h>
 #include <double-buffer.h>
 
 static char *buffer;
@@ -31,7 +32,7 @@ static int buffer_size;
 static int data_offset;
 static int data_count;
 #define BUFFER_SIZE_MIN 8192
-#define BUFFER_SIZE_MAX 10000000
+#define BUFFER_SIZE_MAX (MAX_CLIPBOARD_IMAGE_BUFFER_SIZE + 65536)
 void double_buffer_init(void)
 {
     buffer = malloc(BUFFER_SIZE_MIN);
@@ -57,27 +58,40 @@ void double_buffer_append(char *buf, int size)
             ("/usr/bin/xmessage -button OK:2 'Suspiciously large buffer, terminating...'");
         exit(1);
     }
+    if (size == 0)
+        return;
     if (size + data_offset + data_count > buffer_size) {
         int newsize = data_count + size + BUFFER_SIZE_MIN;
-        char *newbuf;
-        if (newsize > BUFFER_SIZE_MAX) {
-            fprintf(stderr,
-                "double_buffer_append: offset=%d, data_count=%d, req_size=%d\n",
-                data_offset, data_count, size);
-            ignore = system
-                ("/usr/bin/xmessage -button OK:2 'Out of buffer space (AppVM refuses to read data?), terminating...'");
-            exit(1);
+
+        if (newsize <= buffer_size) {
+            memmove(buffer, buffer + data_offset, data_count);
+            data_offset = 0;
+        } else {
+            char *newbuf;
+
+            if (newsize > BUFFER_SIZE_MAX) {
+                fprintf(stderr,
+                    "double_buffer_append: offset=%d, data_count=%d, req_size=%d\n",
+                    data_offset, data_count, size);
+                ignore = system
+                    ("/usr/bin/xmessage -button OK:2 'Out of buffer space (AppVM refuses to read data?), terminating...'");
+                exit(1);
+            }
+            if (newsize < buffer_size * 2)
+                newsize = buffer_size * 2 <= BUFFER_SIZE_MAX ?
+                    buffer_size * 2 : BUFFER_SIZE_MAX;
+            newbuf = malloc(newsize);
+            if (!newbuf) {
+                fprintf(stderr, "malloc");
+                exit(1);
+            }
+            if (data_count > 0)
+                memcpy(newbuf, buffer + data_offset, data_count);
+            free(buffer);
+            buffer = newbuf;
+            buffer_size = newsize;
+            data_offset = 0;
         }
-        newbuf = malloc(newsize);
-        if (!newbuf) {
-            fprintf(stderr, "malloc");
-            exit(1);
-        }
-        memcpy(newbuf, buffer + data_offset, data_count);
-        free(buffer);
-        buffer = newbuf;
-        buffer_size = newsize;
-        data_offset = 0;
     }
     memcpy(buffer + data_offset + data_count, buf, size);
     data_count += size;
