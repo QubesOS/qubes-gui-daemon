@@ -2492,6 +2492,7 @@ static void do_shm_update(Ghandles * g, struct windowdata *vm_window,
 {
     int border_width = BORDER_WIDTH;
     int border_padding = 0; /* start forced border x pixels from the edge */
+    int image_padding = 0; /* padding frame for the border */
     int x = 0, y = 0, w = 0, h = 0;
     ASSERT_WIDTH_UNSIGNED(vm_window->width);
     ASSERT_HEIGHT_UNSIGNED(vm_window->height);
@@ -2541,13 +2542,15 @@ static void do_shm_update(Ghandles * g, struct windowdata *vm_window,
         } else
             border_width = 0;
     }
+    image_padding = border_width + border_padding;
 
     assert(x >= 0 && y >= 0 && w >= 0 && h >= 0);
     assert(border_width >= 0);
+    assert(image_padding >= 0);
 
     bool do_border = false;
-    if ((int)vm_window->width <= border_width * 2
-        || (int)vm_window->height <= border_width * 2) {
+    if ((int)vm_window->width <= image_padding * 2
+        || (int)vm_window->height <= image_padding * 2) {
         /* window contains only (forced) frame, so no content to update */
         XFillRectangle(g->display, vm_window->local_winid,
                    g->frame_gc, 0, 0,
@@ -2559,17 +2562,17 @@ static void do_shm_update(Ghandles * g, struct windowdata *vm_window,
     const int right = x + w, bottom = y + h;
     /* force frame to be visible: */
     /*   * left */
-    if (border_width > x) { // window would cover left border
-        if (w <= border_width - x)
+    if (image_padding > x) { // window would cover left border
+        if (w <= image_padding - x)
             w = 0; /* nothing left to update */
         else {
-            w -= border_width - x;
-            x = border_width;
+            w -= image_padding - x;
+            x = image_padding;
         }
         do_border = 1;
     }
     /*   * right */
-    const int right_allowed = vm_window->width - border_width;
+    const int right_allowed = vm_window->width - image_padding;
     if (right > right_allowed) { // window would cover right border
         if (right_allowed <= x)
             w = 0; /* nothing left to update */
@@ -2578,17 +2581,17 @@ static void do_shm_update(Ghandles * g, struct windowdata *vm_window,
         do_border = 1;
     }
     /*   * top */
-    if (border_width > y) { // window would cover top border
-        if (h <= border_width - y)
+    if (image_padding > y) { // window would cover top border
+        if (h <= image_padding - y)
             h = 0; /* nothing left to update */
         else {
-            h -= (border_width - y);
-            y = border_width;
+            h -= (image_padding - y);
+            y = image_padding;
         }
         do_border = 1;
     }
     /*   * bottom */
-    const int bottom_allowed = vm_window->height - border_width;
+    const int bottom_allowed = vm_window->height - image_padding;
     if (bottom > bottom_allowed) { // window would cover bottom border
         if (bottom_allowed <= y)
             h = 0; /* nothing left to update */
