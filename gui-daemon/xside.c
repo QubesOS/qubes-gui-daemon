@@ -120,6 +120,7 @@ static void inter_appviewer_lock(Ghandles *g, int mode);
 static void release_mapped_mfns(Ghandles * g, struct windowdata *vm_window);
 static void print_backtrace(void);
 static void parse_cmdline_prop(Ghandles *g);
+static void parse_config(Ghandles *g);
 
 static void show_message(Ghandles *g, const char *prefix, const char *msg,
                          gint timeout)
@@ -800,6 +801,8 @@ static void mkghandles(Ghandles * g)
 /* reload X server parameters, especially after monitor/screen layout change */
 static void reload(Ghandles * g) {
     XWindowAttributes attr;
+
+    parse_config(g);
 
     g->screen = DefaultScreen(g->display);
     g->root_win = RootWindow(g->display, g->screen);
