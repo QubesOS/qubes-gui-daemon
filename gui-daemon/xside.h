@@ -225,6 +225,7 @@ struct _global_handles {
     bool label_index_from_cmdline; /* true if label index was set on command line */
     struct windowdata *screen_window; /* window of whole VM screen */
     struct extra_prop extra_props[MAX_EXTRA_PROPS];
+    bool props_from_cmdline; /* true if extra props were set on command line */
     /* lists of windows: */
     /*   indexed by remote window id */
     struct genlist *remote2local;

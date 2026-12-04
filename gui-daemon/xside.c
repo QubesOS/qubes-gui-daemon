@@ -4682,6 +4682,7 @@ static void parse_cmdline(Ghandles * g, int argc, char **argv)
     g->kill_on_connect = 0;
     g->prefix_titles = 0;
     memset(g->extra_props, 0, MAX_EXTRA_PROPS * sizeof(struct extra_prop));
+    g->props_from_cmdline = false;
     memset(g->screensaver_names, 0, MAX_SCREENSAVER_NAMES * sizeof(char*));
 
     optind = 1;
@@ -4762,6 +4763,7 @@ static void parse_cmdline(Ghandles * g, int argc, char **argv)
             }
             /* delay parsing until connected to X server */
             g->extra_props[prop_num++].raw_option = strdup(optarg);
+            g->props_from_cmdline = true;
             break;
         case 'T':
             g->prefix_titles = 1;
@@ -5034,6 +5036,27 @@ static void parse_vm_config(Ghandles * g, config_setting_t * group)
             if (!g->icon) {
                 perror("strdup");
                 exit(1);
+            }
+        }
+    }
+
+    if ((setting = config_setting_get_member(group, "props"))) {
+        if (g->props_from_cmdline) {
+            errx(1, "Cannot specify extra properties in both command line and config file");
+        }
+        int count = config_setting_length(setting);
+        if (count > MAX_EXTRA_PROPS) {
+            errx(1, "Too many extra properties in config file");
+        }
+        for (int idx = 0; idx < count; idx++) {
+            const char *prop_str = config_setting_get_string_elem(setting, idx);
+            if (prop_str) {
+                free(g->extra_props[idx].raw_option);
+                g->extra_props[idx].raw_option = strdup(prop_str);
+                if (!g->extra_props[idx].raw_option) {
+                    perror("strdup");
+                    exit(1);
+                }
             }
         }
     }
