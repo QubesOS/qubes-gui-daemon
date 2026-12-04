@@ -896,6 +896,7 @@ static bool load_clipboard_metadata(struct clipboard_metadata *metadata, bool lo
     char line[256];
     char key[256] = {0};
     char value[256] = {0};
+    int open_braces = -1; /* special value -1 means none seen yet */
 
     file = fopen(QUBES_CLIPBOARD_FILENAME ".metadata", "r");
     if (!file) {
@@ -912,8 +913,16 @@ static bool load_clipboard_metadata(struct clipboard_metadata *metadata, bool lo
         }
         line[strlen(line) - 1] = 0;   // remove the trailing `\n` for easy parsing
         if (strcmp(line, "") == 0) continue;
-        if (strcmp(line, "{") == 0) continue;
-        if (strcmp(line, "}") == 0) continue;
+        if (strcmp(line, "{") == 0) {
+            if (open_braces == -1)
+                open_braces++;
+            open_braces++;
+            continue;
+        }
+        if (strcmp(line, "}") == 0) {
+            open_braces--;
+            continue;
+        }
         if (sscanf(line, "\"%[A-Za-z0-9_-]\":%[\"A-Za-z0-9_-]", key, value) != 2) {
             fprintf (stderr, "Failed to parse clipboard metadata line: %s\n", line);
             return false;
@@ -967,7 +976,9 @@ static bool load_clipboard_metadata(struct clipboard_metadata *metadata, bool lo
         }
     }
     fclose(file);
-    return true;
+    /* Return true only if seen at least one open brace and all braces were
+     * closed (non-truncated file). */
+    return open_braces == 0;
 }
 
 /* caller must take inter_appviewer_lock first */
