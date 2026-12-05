@@ -1,3 +1,25 @@
+qubes-gui-daemon (4.3.20-1) unstable; urgency=medium
+
+  [ Alex Schose ]
+  * icon-receiver: convert icons with numpy
+
+  [ Marek Marczykowski-Górecki ]
+  * xside: fix error handling on oversize/empty clipboard responses
+  * xside: fix memory leak in clipboar handling
+  * xsize: do not allocate buffer for oversized clipboard data
+  * xside: use paste event time when saving metadata on paste
+  * xside: make error reporting of get_clipboard_xevent_timestamp
+    explicit
+  * xside: detect truncated clipboard metadata file
+  * xside: allow dot in vmname field of the clipboard metadata
+  * xsize: fix type for X11 clipboard event time
+  * xside: fix FD leak in load_clipboard_metadata()
+  * xside: do not skip drawing border if window image is small
+  * xside: fix handling border2 trayicon mode
+  * xside: force redraw frame only after mapping the window
+
+ -- Marek Marczykowski-Górecki <marmarek@invisiblethingslab.com>  Sat, 05 Dec 2026 15:51:46 +0100
+
 qubes-gui-daemon (4.3.19-1) unstable; urgency=medium
 
   * version 4.3.19
