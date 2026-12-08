@@ -3,3 +3,4 @@
 tags
 pkgs/
 gui-daemon/qubes-guid
+gui-common/tests/test-txrx-vchan-*
