@@ -127,6 +127,8 @@ struct windowdata {
     XID remote_winid;    /* window id on VM side */
     Window local_winid;    /* window id on X side */
     Window local_frame_winid; /* window id of frame window created by window manager */
+    bool map_request_pending; /* XMapWindow() sent without override-redirect; the WM may not have handled its MapRequest yet */
+    unsigned long map_request_serial; /* request serial of that XMapWindow() */
     struct windowdata *transient_for;    /* transient_for hint for WM, see http://tronche.com/gui/x/icccm/sec-4.html#WM_TRANSIENT_FOR */
     int override_redirect;    /* see http://tronche.com/gui/x/xlib/window/attributes/override-redirect.html */
     xcb_shm_seg_t shmseg; /* X Shared Memory segment, or ((xcb_shm_seg_t)-1) if there is none */
