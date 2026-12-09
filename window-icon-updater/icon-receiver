@@ -106,8 +106,13 @@ class IconReceiver(object):
             len("_NET_WM_ICON"), "_NET_WM_ICON").reply().atom
 
         self.conn.core.ChangeWindowAttributesChecked(
-            self.root, xproto.CW.EventMask,
-            [xproto.EventMask.SubstructureNotify])
+            self.root,
+            xproto.CW.EventMask,
+            [
+                xproto.EventMask.SubstructureNotify
+                | xproto.EventMask.PropertyChange
+            ],
+        )
         self.conn.flush()
 
         #: Cache for remote->local window ID mapping
@@ -115,11 +120,9 @@ class IconReceiver(object):
         #: Cache for local->remote window ID mapping
         self.local2remote_window_map = {}
 
-        #: cache of icons received for not (yet) created windows
-        #: each element is a tuple of (winid, icon_data), where icon_data is
-        #: already tinted and serialized for window property.
-        #: at most 5 elements are stored
-        self.icon_cache = []
+        #: Up to five icons for windows we haven't found yet, oldest first.
+        #: The values are already tinted and serialized for the window property.
+        self.icon_cache = {}
 
         #: Number of open connections per source qube
         self.connections = {}
@@ -264,28 +267,28 @@ class IconReceiver(object):
             self.conn.get_file_descriptor(), self.handle_pending_events)
 
     def handle_pending_events(self):
-        """
-        Handle X11 events
-        - DestroyNotifyEvent:remove the event window from local windows map
-        - CreateNotifyEvent: check if any cached icon applies to it
-        :return:
-        """
+        """Forget destroyed windows and retry icons for new clients."""
         for ev in iter(self.conn.poll_for_event, None):
             if isinstance(ev, xproto.DestroyNotifyEvent):
-                try:
-                    remote_id = self.local2remote_window_map.pop(ev.window, None)
-                    if remote_id is not None:
-                        self.remote2local_window_map.pop(remote_id)
-                except KeyError:
-                    pass
-            elif isinstance(ev, xproto.CreateNotifyEvent):
-                for remote_winid, icon_property_data in list(self.icon_cache):
-                    try:
-                        local_winid = self.search_for_window(remote_winid)
-                        self.set_icon_for_window(local_winid, icon_property_data)
-                        self.icon_cache.remove((remote_winid, icon_property_data))
-                    except (KeyError, ValueError):
-                        pass
+                remote_id = self.local2remote_window_map.pop(ev.window, None)
+                if remote_id is not None:
+                    self.remote2local_window_map.pop(remote_id, None)
+            elif self.icon_cache and (
+                isinstance(ev, (xproto.CreateNotifyEvent, xproto.MapNotifyEvent))
+                or (
+                    isinstance(ev, xproto.PropertyNotifyEvent)
+                    and ev.window == self.root
+                    and ev.atom == self.atom_net_client_list
+                )
+            ):
+                # The window manager may add the proxy to _NET_CLIENT_LIST
+                # after CreateNotify and MapNotify have already arrived.
+                self.refresh_windows_mapping()
+                for remote_winid, icon_data in list(self.icon_cache.items()):
+                    local_winid = self.remote2local_window_map.get(remote_winid)
+                    if local_winid is not None:
+                        self.set_icon_for_window(local_winid, icon_data)
+                        del self.icon_cache[remote_winid]
 
     @staticmethod
     def _convert_rgba_to_argb(rgba_image):
@@ -333,15 +336,11 @@ class IconReceiver(object):
         self.conn.flush()
 
     def cache_icon(self, remote_winid, icon_property_data):
-        """
-        Cache icon
-        :return: None
-        """
-        cache_dict = dict(self.icon_cache)
-        if remote_winid in cache_dict:
-            self.icon_cache.remove((remote_winid, cache_dict[remote_winid]))
-        self.icon_cache.insert(0, (remote_winid, icon_property_data))
-        self.icon_cache = self.icon_cache[:5]
+        """Keep the newest icon for the window and evict the oldest entry."""
+        self.icon_cache.pop(remote_winid, None)
+        self.icon_cache[remote_winid] = icon_property_data
+        if len(self.icon_cache) > 5:
+            del self.icon_cache[next(iter(self.icon_cache))]
 
     async def handle_clients(self, socket_path=SOCKET_PATH):
         if os.path.exists(socket_path):
@@ -389,9 +388,11 @@ class IconReceiver(object):
                     reader, color)
                 try:
                     local_winid = self.search_for_window(remote_winid)
-                    self.set_icon_for_window(local_winid, icon_property_data)
                 except KeyError:
                     self.cache_icon(remote_winid, icon_property_data)
+                else:
+                    self.set_icon_for_window(local_winid, icon_property_data)
+                    self.icon_cache.pop(remote_winid, None)
 
             log.info('disconnected: %s', domain)
         finally:
