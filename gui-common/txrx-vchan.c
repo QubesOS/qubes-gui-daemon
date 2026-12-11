@@ -68,18 +68,58 @@ static int write_data_exact(libvchan_t *vchan, char *buf, int size)
     return size;
 }
 
+#ifdef BACKEND_VMM_xen
+/*
+ * Write as much of the data as fits into the vchan, without blocking.
+ *
+ * libvchan_buffer_space() of the Xen backend always asks the peer to signal
+ * us after it reads, so the GUI agent would wake up the daemon after every
+ * message it reads.  A non-blocking write asks for that signal only if the
+ * data does not fit, that is when there is something left to write.
+ */
+static int write_data_nonblock(libvchan_t *vchan, char *buf, int size)
+{
+    int ret;
+
+    libvchan_set_blocking(vchan, false);
+    ret = libvchan_write(vchan, buf, size);
+    libvchan_set_blocking(vchan, true);
+    return ret;
+}
+#else
+/* Write as much of the data as fits into the vchan, without blocking. */
+static int write_data_nonblock(libvchan_t *vchan, char *buf, int size)
+{
+    int count = libvchan_buffer_space(vchan);
+
+    if (count > size)
+        count = size;
+    if (count <= 0)
+        return 0;
+    return libvchan_write(vchan, buf, count);
+}
+#endif
+
 int write_data(libvchan_t *vchan, char *buf, int size)
 {
     int count;
     if (!double_buffered)
         return write_data_exact(vchan, buf, size); // this may block
-    double_buffer_append(buf, size);
-    count = libvchan_buffer_space(vchan);
-    if (count > double_buffer_datacount())
-        count = double_buffer_datacount();
-        // below, we write only as much data as possible without
-        // blocking; remainder of data stays in the double buffer
-    write_data_exact(vchan, double_buffer_data(), count);
+    if (size != 0)
+        double_buffer_append(buf, size);
+    if (double_buffer_datacount() == 0)
+        return size;
+    // below, we write only as much data as possible without
+    // blocking; remainder of data stays in the double buffer
+    count = write_data_nonblock(vchan, double_buffer_data(),
+                                double_buffer_datacount());
+    if (count < 0) {
+        // vchan closed: keep the data, wait_for_vchan_or_argfd_once()
+        // notices the EOF and calls vchan_at_eof
+        if (!libvchan_is_open(vchan))
+            return size;
+        handle_vchan_error(vchan, "write data");
+    }
     double_buffer_substract(count);
     return size;
 }
