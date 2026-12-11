@@ -95,6 +95,15 @@ static uint8_t *mmap_mfns(struct shm_args_hdr *shm_args) {
     struct shm_args_mfns *shm_args_mfns = (struct shm_args_mfns *) (
             ((uint8_t *) shm_args) + sizeof(struct shm_args_hdr));
 
+#ifdef XENCTRL_HAS_XC_INTERFACE
+    if (!xc_hnd) {
+#else
+    if (xc_hnd < 0) {
+#endif
+        errno = EINVAL;
+        return NULL;
+    }
+
     pfntable = calloc(shm_args_mfns->count, sizeof(xen_pfn_t));
     if (!pfntable)
         return NULL;
@@ -508,16 +517,19 @@ static int try_init(void)
         fprintf(stderr, "/dev/xen/gntdev is not a character special file");
         goto cleanup;
     }
+    /*
+     * privcmd is needed only to map MFNs (SHM_ARGS_TYPE_MFNS).  Grant
+     * references go through gntdev, so an X server that cannot open
+     * privcmd (for example a non-root one in a GUI domain) still works.
+     */
 #ifdef XENCTRL_HAS_XC_INTERFACE
     xc_hnd = xc_interface_open(NULL, NULL, 0);
-    if (!xc_hnd) {
+    if (!xc_hnd)
 #else
     xc_hnd = xc_interface_open();
-    if (xc_hnd < 0) {
+    if (xc_hnd < 0)
 #endif
-        perror("shmoverride xc_interface_open");
-        goto cleanup;  //allow it to run when not under Xen
-    }
+        perror("shmoverride xc_interface_open (MFN mappings disabled)");
 
     xgt = xengnttab_open(NULL, 0);
     if (xgt == NULL) {
@@ -572,7 +584,7 @@ static int try_init(void)
 cleanup:
     fprintf(stderr, "shmoverride: running without override\n");
 #ifdef XENCTRL_HAS_XC_INTERFACE
-    if (!xc_hnd) {
+    if (xc_hnd) {
         xc_interface_close(xc_hnd);
         xc_hnd = NULL;
     }

@@ -46,8 +46,21 @@ X-wrapper-qubes: X-wrapper-qubes.o
 Xwayland-wrapper: Xwayland-wrapper.in
 	sed -e "s,@SHMOVERRIDE_LIB_PATH@,$(LIBDIR)/qubes-gui-daemon/shmoverride.so," < $< > $@
 
+# shmoverride.c with stubbed Xen libraries; needs a writable /var/run/qubes.
+# No ASan: its runtime calls the overridden mmap() before it is ready.
+SANITIZE ?= -fsanitize=undefined -fno-sanitize-recover=all
+check: test-shmoverride
+	./test-shmoverride
+
+test-shmoverride: test-shmoverride.c shmoverride.c ../include/shm-args.h
+	$(CC) -o $@ $(extra_cflags) $(SANITIZE) $(CFLAGS) test-shmoverride.c \
+		-ldl $(LDFLAGS)
+
 clean:
-	rm -f ./*~ ./*.o shmoverride.so X-wrapper-qubes Xwayland-wrapper
+	rm -f ./*~ ./*.o shmoverride.so X-wrapper-qubes Xwayland-wrapper \
+		test-shmoverride
+
+.PHONY: check
 
 %.o: %.c Makefile
 	$(CC) -MD -MP -MF $@.dep -c -o $@ $(extra_cflags) $(CFLAGS) $<
