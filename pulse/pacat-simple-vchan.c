@@ -160,6 +160,13 @@ static void context_drain_complete(pa_context*c, void *UNUSED(userdata)) {
     pa_context_disconnect(c);
 }
 
+static void stream_cork(pa_stream *s, int b) {
+    pa_operation *o = pa_stream_cork(s, b, NULL, NULL);
+
+    if (o)
+        pa_operation_unref(o);
+}
+
 /* Stream draining complete */
 static void stream_drain_complete(pa_stream*s, int success, void *userdata) {
     struct userdata *u = userdata;
@@ -334,7 +341,7 @@ static void playback_stream_drain_cb(pa_stream *s, int success, void *userdata) 
     if (space_in_vchan == 0) {
         pacat_log("Playback vchan empty and playback stream drained. Corking playback stream.");
         u->pending_play_cork = false;
-        pa_stream_cork(u->play_stream, 1, NULL, u);
+        stream_cork(u->play_stream, 1);
         u->play_corked = true;
     } else if (space_in_vchan < 0) {
         pacat_log("libvchan_data_ready() failed: return value %d", space_in_vchan);
@@ -439,6 +446,12 @@ static void vchan_rec_callback(pa_mainloop_api *UNUSED(a),
         pa_io_event *UNUSED(e), int UNUSED(fd), pa_io_event_flags_t UNUSED(f),
         void *userdata) {
     struct userdata *u = userdata;
+    /*
+     * Only the final state requested by a batch of commands matters, so
+     * act on it once instead of once per command.
+     */
+    int rec_request = -1;
+    bool play_uncork = false, play_cork = false;
 
     /* receive event */
     libvchan_wait(u->rec_ctrl);
@@ -459,59 +472,66 @@ static void vchan_rec_callback(pa_mainloop_api *UNUSED(a),
         }
         switch (cmd) {
             case QUBES_PA_SOURCE_START_CMD:
-                g_mutex_lock(&u->prop_mutex);
-                u->rec_requested = 1;
-                if (!qdb_write(u->qdb, u->qdb_request_path, "1", 1)) {
-                    pacat_log("Failed to write QubesDB %s: %s", u->qdb_request_path, strerror(errno));
-                }
-                if (u->rec_allowed && !u->rec_stream_connect_in_progress) {
-                    pacat_log("Recording start");
-                    pa_stream_cork(u->rec_stream, 0, NULL, u);
-                } else if (!u->rec_allowed)
-                    pacat_log("Recording requested but not allowed");
-                g_mutex_unlock(&u->prop_mutex);
+                rec_request = 1;
                 break;
             case QUBES_PA_SOURCE_STOP_CMD:
-                g_mutex_lock(&u->prop_mutex);
-                u->rec_requested = 0;
-                if (!qdb_write(u->qdb, u->qdb_request_path, "0", 1)) {
-                    pacat_log("Failed to write QubesDB %s: %s", u->qdb_request_path, strerror(errno));
-                }
-                if (u->rec_allowed && !u->rec_stream_connect_in_progress) {
-                    pacat_log("Recording stop");
-                    pa_stream_cork(u->rec_stream, 1, NULL, u);
-                }
-                g_mutex_unlock(&u->prop_mutex);
+                rec_request = 0;
                 break;
             case QUBES_PA_SINK_CORK_CMD:
-                if (pa_stream_is_corked(u->play_stream)) {
-                    /* store it in case the stream isn't connected yet */
-                    u->play_corked = true;
-                    pacat_log("Stream already corked");
-                    break;
-                }
-                u->pending_play_cork = true;
-                if (libvchan_data_ready(u->play_ctrl) > 0) {
-                    pacat_log("Deferred stream drain");
-                } else {
-                    pacat_log("Stream drain");
-                    playback_stream_drain(u);
-                }
+                play_cork = true;
                 break;
             case QUBES_PA_SINK_UNCORK_CMD:
-                pacat_log("Stream uncork");
-                u->pending_play_cork = false;
-                /*
-                 * do not clear u->draining, as draining while a drain
-                 * operation is in progress is not safe
-                 */
-                u->play_corked = false;
-                pa_stream_cork(u->play_stream, 0, NULL, u);
+                /* uncork, then cork again if a CORK follows */
+                play_uncork = true;
+                play_cork = false;
                 break;
             default:
                 break;
         }
     }
+
+    if (rec_request >= 0) {
+        g_mutex_lock(&u->prop_mutex);
+        u->rec_requested = rec_request;
+        if (!qdb_write(u->qdb, u->qdb_request_path, rec_request ? "1" : "0", 1)) {
+            pacat_log("Failed to write QubesDB %s: %s", u->qdb_request_path, strerror(errno));
+        }
+        if (u->rec_allowed && !u->rec_stream_connect_in_progress) {
+            pacat_log(rec_request ? "Recording start" : "Recording stop");
+            stream_cork(u->rec_stream, !rec_request);
+        } else if (rec_request && !u->rec_allowed)
+            pacat_log("Recording requested but not allowed");
+        g_mutex_unlock(&u->prop_mutex);
+    }
+
+    /* u->play_stream is NULL once the final drain after playback EOF is done */
+    if (play_uncork) {
+        pacat_log("Stream uncork");
+        u->pending_play_cork = false;
+        /*
+         * do not clear u->draining, as draining while a drain
+         * operation is in progress is not safe
+         */
+        u->play_corked = false;
+        if (u->play_stream)
+            stream_cork(u->play_stream, 0);
+    }
+    if (play_cork) {
+        if (!u->play_stream || pa_stream_is_corked(u->play_stream)) {
+            /* store it in case the stream isn't connected yet */
+            u->play_corked = true;
+            pacat_log("Stream already corked");
+        } else {
+            u->pending_play_cork = true;
+            if (libvchan_data_ready(u->play_ctrl) > 0) {
+                pacat_log("Deferred stream drain");
+            } else {
+                pacat_log("Stream drain");
+                playback_stream_drain(u);
+            }
+        }
+    }
+
     /* send the data if space is available */
     send_rec_data(u->rec_stream, u, false);
 }
@@ -570,13 +590,13 @@ static void stream_state_callback(pa_stream *s, void *userdata) {
                 }
                 /* restore corked state after PA (re)connect */
                 if (u->play_corked)
-                    pa_stream_cork(u->play_stream, 1, NULL, u);
+                    stream_cork(u->play_stream, 1);
             }
             if (u->rec_stream == s) {
                 if (connect_disconnect_rec_stream(u, true, true)) {
                     if (u->rec_requested) {
                         pacat_log("Recording start");
-                        pa_stream_cork(u->rec_stream, 0, NULL, NULL);
+                        stream_cork(u->rec_stream, 0);
                     }
                 }
             }
