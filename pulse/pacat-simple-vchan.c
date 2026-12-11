@@ -57,6 +57,7 @@
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <poll.h>
 #include <err.h>
 
 #include <pulse/pulseaudio.h>
@@ -101,6 +102,10 @@ static void playback_stream_drain(struct userdata *u);
 
 static void playback_stream_drain_cb(pa_stream *s, int success, void *userdata);
 
+static void control_socket_callback(pa_mainloop_api *a, pa_io_event *e,
+        int fd, pa_io_event_flags_t f, void *userdata);
+static void check_control_socket(struct userdata *u);
+
 void pacat_log(const char *fmt, ...) {
     va_list args;
     struct timespec ts;
@@ -132,9 +137,11 @@ void pulseaudio_reconnect(struct userdata *u) {
     }
 
     if (u->rec_stream) {
+        pa_stream_set_read_callback(u->rec_stream, NULL, NULL);
         pa_stream_unref(u->rec_stream);
         u->rec_stream = NULL;
     }
+    u->rec_buffer_offset = 0;
 
     if (u->context) {
         pa_context_disconnect(u->context);
@@ -212,6 +219,8 @@ static void process_playback_data(struct userdata *u, pa_stream *s, size_t max_l
     void *buffer = NULL;
     assert(s);
 
+    check_control_socket(u);
+
     if ((space_in_vchan = libvchan_data_ready(u->play_ctrl)) < 0) {
         pacat_log("libvchan_data_ready() failed: return value %d", space_in_vchan);
         quit(u, 1);
@@ -245,12 +254,14 @@ static void process_playback_data(struct userdata *u, pa_stream *s, size_t max_l
             quit(u, 1);
             return;
         }
-        if (l == 0) {
+        if (l == 0 && libvchan_is_open(u->play_ctrl) != VCHAN_CONNECTED) {
+            pa_stream_cancel_write(s);
             pacat_log("disconnected");
             quit(u, 0);
             return;
         }
         if ((size_t)l != buffer_length) {
+            pa_stream_cancel_write(s);
             pacat_log("unexpected short vchan read: expected %zu, got %d", buffer_length, l);
             quit(u, 1);
             return;
@@ -353,57 +364,135 @@ static void stream_write_callback(pa_stream *s, size_t length, void *userdata) {
     process_playback_data(u, s, length);
 }
 
-static void send_rec_data(pa_stream *s, struct userdata *u, bool discard_overrun) {
-    const void *rec_buffer;
-    size_t rec_buffer_length, rec_buffer_index = 0;
-    int l, vchan_buffer_space;
+#define MAX_REC_BUFFERED_BYTES (512 * 1024)
+#define REC_FRAME_SIZE 4U
 
+static void flush_rec_stream_queue(pa_stream *s) {
+    const void *buf;
+    size_t len;
+
+    while (pa_stream_readable_size(s) > 0) {
+        if (pa_stream_peek(s, &buf, &len) < 0)
+            break;
+        if (!buf && len == 0)
+            break;
+        if (pa_stream_drop(s) < 0)
+            break;
+    }
+}
+
+static void send_rec_data(pa_stream *s, struct userdata *u, bool discard_overrun) {
     assert(u);
 
-    if (!u->rec_allowed || u->rec_stream_connect_in_progress)
+    check_control_socket(u);
+
+    if (!s || s != u->rec_stream || !u->rec_allowed || u->rec_stream_connect_in_progress)
         return;
 
-    assert(s);
+    /*
+     * Bound client-side buffered audio if a guest stalls reading port 4714
+     * while the microphone remains attached, so daemon RSS cannot grow.
+     */
+    while (pa_stream_readable_size(s) > MAX_REC_BUFFERED_BYTES) {
+        const void *drop_buf;
+        size_t drop_len;
 
-    if (pa_stream_readable_size(s) <= 0)
-        return;
-
-    if (pa_stream_peek(s, &rec_buffer, &rec_buffer_length) < 0) {
-        pacat_log("pa_stream_peek failed");
-        quit(u, 1);
-        return;
+        if (pa_stream_peek(s, &drop_buf, &drop_len) < 0 || (!drop_buf && drop_len == 0))
+            break;
+        pa_stream_drop(s);
+        u->rec_buffer_offset = 0;
     }
-    if (!rec_buffer)
-        return;
 
-    if (u->never_block) {
+    while (s == u->rec_stream && u->rec_allowed && !u->rec_stream_connect_in_progress &&
+           pa_stream_readable_size(s) > 0) {
+        const void *rec_buffer;
+        size_t rec_buffer_length;
+        int l, vchan_buffer_space;
+
+        check_control_socket(u);
+        if (s != u->rec_stream || !u->rec_allowed || u->rec_stream_connect_in_progress)
+            return;
+
+        if (pa_stream_peek(s, &rec_buffer, &rec_buffer_length) < 0) {
+            pacat_log("pa_stream_peek failed");
+            quit(u, 1);
+            return;
+        }
+        if (!rec_buffer) {
+            if (rec_buffer_length > 0)
+                pa_stream_drop(s);
+            u->rec_buffer_offset = 0;
+            break;
+        }
+        if (u->rec_buffer_offset >= rec_buffer_length)
+            u->rec_buffer_offset = 0;
+
+        const char *ptr = (const char *)rec_buffer + u->rec_buffer_offset;
+        size_t rem = rec_buffer_length - u->rec_buffer_offset;
+
+        /*
+         * Querying libvchan_buffer_space() sets WRITE_NOTIFY in the shared
+         * Xen vchan ring, so the guest's next read signals rec_stdio_event.
+         * Never block inside libvchan_write(): blocking prevents the main loop
+         * from servicing QubesDB microphone detach events until the guest
+         * chooses to read.
+         */
         if ((vchan_buffer_space = libvchan_buffer_space(u->rec_ctrl)) < 0) {
             pacat_log("libvchan_buffer_space failed");
             quit(u, 1);
             return;
         }
 
-        if (rec_buffer_length > (size_t)vchan_buffer_space) {
-            if (!discard_overrun)
-                return;
-            size_t bytes_to_discard = rec_buffer_length - (size_t)vchan_buffer_space;
-            pacat_log("Overrun: discarding %zu bytes", bytes_to_discard);
-            rec_buffer += bytes_to_discard;
-            rec_buffer_length = (size_t)vchan_buffer_space;
-        }
-    }
+        size_t aligned_space = (size_t)vchan_buffer_space;
+        if (rem >= REC_FRAME_SIZE)
+            aligned_space &= ~(size_t)(REC_FRAME_SIZE - 1U);
 
-    while (rec_buffer_length > 0) {
-        /* can block if u->never_block is not set */
-        if ((l=libvchan_write(u->rec_ctrl, rec_buffer + rec_buffer_index, rec_buffer_length)) < 0) {
-            pacat_log("libvchan_write failed: return value %d", l);
-            quit(u, 1);
-            return;
+        if (u->never_block) {
+            if (rem > aligned_space) {
+                if (!discard_overrun)
+                    return;
+                size_t bytes_to_discard = rem - aligned_space;
+                pacat_log("Overrun: discarding %zu bytes", bytes_to_discard);
+                ptr += bytes_to_discard;
+                rem = aligned_space;
+            }
+            if (rem == 0) {
+                pa_stream_drop(s);
+                u->rec_buffer_offset = 0;
+                continue;
+            }
+            if ((l = libvchan_write(u->rec_ctrl, ptr, rem)) < 0) {
+                pacat_log("libvchan_write failed: return value %d", l);
+                quit(u, 1);
+                return;
+            }
+            if ((size_t)l >= rem) {
+                pa_stream_drop(s);
+                u->rec_buffer_offset = 0;
+            } else {
+                u->rec_buffer_offset = rec_buffer_length - (rem - (size_t)l);
+                return;
+            }
+        } else {
+            if (aligned_space == 0)
+                return;
+            size_t to_write = rem > aligned_space ? aligned_space : rem;
+            if ((l = libvchan_write(u->rec_ctrl, ptr, to_write)) < 0) {
+                pacat_log("libvchan_write failed: return value %d", l);
+                quit(u, 1);
+                return;
+            }
+            if (l == 0)
+                return;
+            u->rec_buffer_offset += (size_t)l;
+            if (u->rec_buffer_offset >= rec_buffer_length) {
+                pa_stream_drop(s);
+                u->rec_buffer_offset = 0;
+            } else {
+                return;
+            }
         }
-        rec_buffer_length -= l;
-        rec_buffer_index += l;
     }
-    pa_stream_drop(s);
 }
 
 /* This is called whenever new data may be available */
@@ -449,9 +538,14 @@ static void vchan_rec_callback(pa_mainloop_api *UNUSED(a),
         return;
     }
 
+    check_control_socket(u);
+
     /* process VM control command */
     uint32_t cmd;
+    unsigned int cmd_count = 0;
     while (libvchan_data_ready(u->rec_ctrl) >= (int)sizeof(cmd)) {
+        if ((++cmd_count & 0xffU) == 0)
+            check_control_socket(u);
         if (libvchan_read(u->rec_ctrl, (char*)&cmd, sizeof(cmd)) != sizeof(cmd)) {
             fprintf(stderr, "Failed to read from vchan\n");
             quit(u, 1);
@@ -534,6 +628,7 @@ static void stream_state_callback(pa_stream *s, void *userdata) {
                 pacat_log("rec stream terminated");
                 pa_stream_unref(u->rec_stream);
                 u->rec_stream = NULL;
+                u->rec_buffer_offset = 0;
                 connect_disconnect_rec_stream(u, true, false);
             }
             break;
@@ -669,8 +764,10 @@ static bool connect_disconnect_rec_stream_locked(
             u->rec_stream_connect_in_progress = false;
             return true;
         }
+        new_rec_allowed = u->rec_allowed;
     }
     u->rec_stream_connect_in_progress = true;
+    u->rec_buffer_offset = 0;
     if (new_rec_allowed) {
         pa_stream_flags_t flags =
             PA_STREAM_START_CORKED | PA_STREAM_ADJUST_LATENCY;
@@ -703,12 +800,26 @@ static bool connect_disconnect_rec_stream_locked(
             u->rec_allowed = false;
             u->rec_stream_connect_in_progress = false;
         }
-    } else {
+    } else if (u->rec_stream) {
+        pa_stream_set_read_callback(u->rec_stream, NULL, NULL);
+        if (pa_stream_get_state(u->rec_stream) == PA_STREAM_READY) {
+            pa_operation *o;
+
+            o = pa_stream_cork(u->rec_stream, 1, NULL, NULL);
+            if (o)
+                pa_operation_unref(o);
+            flush_rec_stream_queue(u->rec_stream);
+            o = pa_stream_flush(u->rec_stream, NULL, NULL);
+            if (o)
+                pa_operation_unref(o);
+        }
         if (pa_stream_disconnect(u->rec_stream) < 0) {
             pacat_log("pa_stream_disconnect() failed: %s",
                     pa_strerror(pa_context_errno(u->context)));
             u->rec_stream_connect_in_progress = false;
         }
+    } else {
+        u->rec_stream_connect_in_progress = false;
     }
     return false;
 fail:
@@ -944,15 +1055,25 @@ static void control_socket_callback(pa_mainloop_api *UNUSED(a),
     if (!(f & PA_IO_EVENT_INPUT))
         return;
 
+    errno = 0;
     watch_path = qdb_read_watch(u->watch_qdb);
     if (!watch_path) {
+        if (errno == EAGAIN || errno == EINTR)
+            return;
         pacat_log("Failed to read the qdb watch");
+        if (u->control_socket_event) {
+            u->mainloop_api->io_free(u->control_socket_event);
+            u->control_socket_event = NULL;
+        }
+        quit(u, 1);
         return;
     }
     /* don't bother checking which watch fired, there is just one */
     free(watch_path);
 
     new_rec_allowed = is_rec_allowed_from_qdb(u);
+    if (new_rec_allowed == -ENOENT)
+        new_rec_allowed = 0;
     if (new_rec_allowed >= 0) {
         g_mutex_lock(&u->prop_mutex);
         if (new_rec_allowed != u->rec_allowed) {
@@ -967,6 +1088,24 @@ static void control_socket_callback(pa_mainloop_api *UNUSED(a),
             pacat_log("Setting audio-input to %s", u->rec_allowed ? "enabled" : "disabled");
         }
         g_mutex_unlock(&u->prop_mutex);
+    }
+}
+
+static void check_control_socket(struct userdata *u) {
+    if (!u->control_socket_event || u->control_socket_fd < 0)
+        return;
+
+    for (int i = 0; i < 16; i++) {
+        struct pollfd pfd = {
+            .fd = u->control_socket_fd,
+            .events = POLLIN,
+        };
+        if (poll(&pfd, 1, 0) <= 0 || !(pfd.revents & (POLLIN | POLLHUP | POLLERR)))
+            break;
+        control_socket_callback(u->mainloop_api, u->control_socket_event,
+                pfd.fd, PA_IO_EVENT_INPUT, u);
+        if (!u->control_socket_event || (pfd.revents & (POLLHUP | POLLERR)))
+            break;
     }
 }
 
@@ -1095,7 +1234,7 @@ static void vchan_play_async_connect(pa_mainloop_api *UNUSED(a),
 
     assert(e == u->play_ctrl_event);
 
-    ret = libvchan_client_init_async_finish(u->play_ctrl, true);
+    ret = libvchan_client_init_async_finish(u->play_ctrl, false);
     if (ret > 0)
         /* wait more */
         return;
@@ -1122,7 +1261,7 @@ static void vchan_rec_async_connect(pa_mainloop_api *UNUSED(a),
 
     assert(e == u->rec_ctrl_event);
 
-    ret = libvchan_client_init_async_finish(u->rec_ctrl, true);
+    ret = libvchan_client_init_async_finish(u->rec_ctrl, false);
     if (ret > 0)
         /* wait more */
         return;
