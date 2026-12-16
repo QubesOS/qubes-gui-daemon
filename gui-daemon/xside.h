@@ -123,6 +123,10 @@ struct windowdata {
     int x;
     int y;
     int is_mapped;
+    /* XMapWindow() without override-redirect was sent, and the window
+     * manager may not have mapped the window for it yet */
+    bool map_request_pending;
+    unsigned long map_request_serial; /* request serial of that XMapWindow() */
     int is_docked;        /* is it docked tray icon */
     XID remote_winid;    /* window id on VM side */
     Window local_winid;    /* window id on X side */
