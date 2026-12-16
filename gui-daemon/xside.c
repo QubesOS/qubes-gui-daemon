@@ -3894,7 +3894,7 @@ static void handle_map(Ghandles * g, struct windowdata *vm_window)
 }
 
 /* handle VM message: MSG_UNMAP
- * Unmap the window */
+ * Withdraw the window */
 static void handle_unmap(Ghandles * g, struct windowdata *vm_window)
 {
     /*
@@ -3905,7 +3905,10 @@ static void handle_unmap(Ghandles * g, struct windowdata *vm_window)
     if (vm_window->is_docked)
         return;
     vm_window->is_mapped = 0;
-    (void) XUnmapWindow(g->display, vm_window->local_winid);
+    /* Unmap the window and send the synthetic UnmapNotify that ICCCM 4.1.4
+     * requires for the transition to the Withdrawn state, so that the window
+     * manager releases the window even if it is already unmapped (iconic). */
+    (void) XWithdrawWindow(g->display, vm_window->local_winid, g->screen);
     if (vm_window->remote_winid != FULLSCREEN_WINDOW_ID)
         release_mapped_mfns(g, vm_window);
 }
