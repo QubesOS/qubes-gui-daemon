@@ -1828,6 +1828,19 @@ static int fix_docked_xy(Ghandles * g, struct windowdata *vm_window, const char 
     return ret;
 }
 
+/* Map the local window. Without override-redirect this sends a MapRequest to
+ * the window manager, which can frame and map the window later, even after
+ * an XUnmapWindow(). Remember the request until a MapNotify shows that the X
+ * server handled it. */
+static void map_vm_window(Ghandles * g, struct windowdata *vm_window)
+{
+    if (!vm_window->override_redirect) {
+        vm_window->map_request_pending = true;
+        vm_window->map_request_serial = XNextRequest(g->display);
+    }
+    (void) XMapWindow(g->display, vm_window->local_winid);
+}
+
 /*
  * Undo the calculations that fix_docked_xy did, then perform move&resize.
  * Optionally apply vm_window->override_redirect. */
@@ -1888,7 +1901,7 @@ static void moveresize_vm_window(Ghandles * g, struct windowdata *vm_window,
                 CWOverrideRedirect, &attr);
     }
     if (vm_window->is_mapped && apply_override_redirect)
-        XMapWindow(g->display, vm_window->local_winid);
+        map_vm_window(g, vm_window);
 }
 
 /* force window to not hide its frame
@@ -2020,10 +2033,12 @@ static int validate_override_redirect(Ghandles * g, struct windowdata *vm_window
         return 0;
 
     /*
-     * Do not allow changing override_redirect of a mapped window, but still
+     * Do not allow changing override_redirect of a mapped window, or of a
+     * window that the window manager has framed or may still frame, but still
      * force it off if window is getting too big.
      */
-    if (vm_window->is_mapped)
+    if (vm_window->is_mapped || vm_window->map_request_pending ||
+            vm_window->local_frame_winid)
         req_override_redirect = vm_window->override_redirect;
 
     avail = (uint64_t) g->work_width * (uint64_t) g->work_height;
@@ -2549,6 +2564,9 @@ static void process_xevent_mapnotify(Ghandles * g, const XMapEvent * ev)
     int ret;
     XWindowAttributes attr;
     CHECK_NONMANAGED_WINDOW(g, ev->window);
+    /* an older MapNotify may still be queued, compare request serials */
+    if ((long)(ev->serial - vm_window->map_request_serial) >= 0)
+        vm_window->map_request_pending = false;
     if (vm_window->is_mapped)
         return;
     ret = XGetWindowAttributes(g->display, vm_window->local_winid, &attr);
@@ -3606,7 +3624,7 @@ static void handle_map(Ghandles * g, struct windowdata *vm_window)
         moveresize_vm_window(g, vm_window, false);
     vm_window->is_mapped = 1;
 
-    (void) XMapWindow(g->display, vm_window->local_winid);
+    map_vm_window(g, vm_window);
 
     if (vm_window->override_redirect) {
         /* force window update to draw colorful frame, even when VM have not
