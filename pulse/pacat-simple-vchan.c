@@ -484,7 +484,7 @@ static void vchan_rec_callback(pa_mainloop_api *UNUSED(a),
                 g_mutex_unlock(&u->prop_mutex);
                 break;
             case QUBES_PA_SINK_CORK_CMD:
-                if (pa_stream_is_corked(u->play_stream)) {
+                if (!u->play_stream || pa_stream_is_corked(u->play_stream)) {
                     /* store it in case the stream isn't connected yet */
                     u->play_corked = true;
                     pacat_log("Stream already corked");
@@ -506,7 +506,8 @@ static void vchan_rec_callback(pa_mainloop_api *UNUSED(a),
                  * operation is in progress is not safe
                  */
                 u->play_corked = false;
-                pa_stream_cork(u->play_stream, 0, NULL, u);
+                if (u->play_stream)
+                    pa_stream_cork(u->play_stream, 0, NULL, u);
                 break;
             default:
                 break;
