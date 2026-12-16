@@ -3893,6 +3893,23 @@ static void handle_map(Ghandles * g, struct windowdata *vm_window)
     }
 }
 
+/* handle VM message: MSG_UNMAP
+ * Unmap the window */
+static void handle_unmap(Ghandles * g, struct windowdata *vm_window)
+{
+    /*
+     * Mapping/unmapping of a docked window should be done via setting
+     * _XEMBED_INFO property. Consider doing this in the future, but definitely
+     * avoid direct action behind embedder backs.
+     */
+    if (vm_window->is_docked)
+        return;
+    vm_window->is_mapped = 0;
+    (void) XUnmapWindow(g->display, vm_window->local_winid);
+    if (vm_window->remote_winid != FULLSCREEN_WINDOW_ID)
+        release_mapped_mfns(g, vm_window);
+}
+
 /* handle VM message: MSG_DOCK
  * Try to dock window in the tray
  * Rest of XEMBED protocol is catched in VM */
@@ -4309,17 +4326,7 @@ static void handle_message(Ghandles * g)
         break;
     case MSG_UNMAP:
         CHECK_LEN(0, UNMAP);
-        /*
-         * Mapping/unmapping of a docked window should be done via setting
-         * _XEMBED_INFO property. Consider doing this in the future, but definitely
-         * avoid direct action behind embedder backs.
-         */
-        if (vm_window->is_docked)
-            break;
-        vm_window->is_mapped = 0;
-        (void) XUnmapWindow(g->display, vm_window->local_winid);
-        if (vm_window->remote_winid != FULLSCREEN_WINDOW_ID)
-            release_mapped_mfns(g, vm_window);
+        handle_unmap(g, vm_window);
         break;
     case MSG_CONFIGURE:
         CHECK_LEN(sizeof(struct msg_configure), CONFIGURE);
