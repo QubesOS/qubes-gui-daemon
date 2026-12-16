@@ -4663,7 +4663,7 @@ static void parse_cmdline_prop(Ghandles *g) {
                 if (value[i] == ',')
                     nelements++;
 
-            value_c = malloc(nelements * 4);
+            value_c = malloc(nelements * sizeof(*value_c));
             if (!value_c) {
                 fprintf(stderr, "Out of memory\n");
                 exit(1);
