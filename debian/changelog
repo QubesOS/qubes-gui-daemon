@@ -1,3 +1,12 @@
+qubes-gui-daemon (4.3.21-1) unstable; urgency=medium
+
+  [ faycalbaklouti ]
+  * xside: do not change override-redirect of a managed window
+  * xside: move MSG_UNMAP handling to handle_unmap()
+  * xside: withdraw the window on MSG_UNMAP
+
+ -- Marek Marczykowski-Górecki <marmarek@invisiblethingslab.com>  Thu, 17 Dec 2026 14:59:42 +0100
+
 qubes-gui-daemon (4.3.20-1) unstable; urgency=medium
 
   [ Alex Schose ]
