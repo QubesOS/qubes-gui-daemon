@@ -669,6 +669,8 @@ static bool connect_disconnect_rec_stream_locked(
             u->rec_stream_connect_in_progress = false;
             return true;
         }
+        /* rec_allowed has changed in the meantime, follow the new value */
+        new_rec_allowed = u->rec_allowed;
     }
     u->rec_stream_connect_in_progress = true;
     if (new_rec_allowed) {
