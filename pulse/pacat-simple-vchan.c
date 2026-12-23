@@ -122,10 +122,21 @@ static void quit(struct userdata *u, int ret) {
     g_main_loop_quit(u->loop);
 }
 
-void pulseaudio_reconnect(struct userdata *u) {
-    char *server = NULL;
+/*
+ * Drop both streams, together with the state of operations pending on them and
+ * the vchan events, whose callbacks need the streams.
+ */
+static void drop_streams(struct userdata *u) {
+    if (u->play_stdio_event) {
+        u->mainloop_api->io_free(u->play_stdio_event);
+        u->play_stdio_event = NULL;
+    }
 
-    pacat_log("Reconnecting to PulseAudio server...");
+    if (u->rec_stdio_event) {
+        u->mainloop_api->io_free(u->rec_stdio_event);
+        u->rec_stdio_event = NULL;
+    }
+
     if (u->play_stream) {
         pa_stream_unref(u->play_stream);
         u->play_stream = NULL;
@@ -135,6 +146,20 @@ void pulseaudio_reconnect(struct userdata *u) {
         pa_stream_unref(u->rec_stream);
         u->rec_stream = NULL;
     }
+
+    u->draining = false;
+    u->rec_stream_connect_in_progress = false;
+}
+
+void pulseaudio_reconnect(struct userdata *u) {
+    char *server = NULL;
+
+    pacat_log("Reconnecting to PulseAudio server...");
+    /* set to "1" again when the new recording stream is ready */
+    if (u->rec_stream && !qdb_write(u->qdb, u->qdb_status_path, "0", 1)) {
+        pacat_log("Failed to write QubesDB %s: %s", u->qdb_status_path, strerror(errno));
+    }
+    drop_streams(u);
 
     if (u->context) {
         pa_context_disconnect(u->context);
@@ -529,6 +554,7 @@ static void stream_state_callback(pa_stream *s, void *userdata) {
                 pacat_log("play stream terminated");
                 assert(u->mainloop_api);
                 u->mainloop_api->io_free(u->play_stdio_event);
+                u->play_stdio_event = NULL;
             }
             if (u->rec_stream == s) {
                 pacat_log("rec stream terminated");
@@ -1334,15 +1360,7 @@ quit:
         control_cleanup(&u);
     }
 
-    if (u.play_stream) {
-        pa_stream_unref(u.play_stream);
-        u.play_stream = NULL;
-    }
-
-    if (u.rec_stream) {
-        pa_stream_unref(u.rec_stream);
-        u.rec_stream = NULL;
-    }
+    drop_streams(&u);
 
     if (u.context) {
         pa_context_disconnect(u.context);
