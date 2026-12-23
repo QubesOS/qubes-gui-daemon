@@ -3775,8 +3775,9 @@ static bool should_keep_on_top(Ghandles *g, Window window) {
 }
 
 
-/* Move a newly mapped override_redirect window below windows that need to be
- * kept on top, i.e. screen lockers. Returns new index (-1 == top of all) */
+/* Move an override_redirect window below windows that need to be kept on
+ * top, i.e. screen lockers. Returns the index of the bottom-most such window,
+ * or -1 if the search found none */
 static int restack_windows(Ghandles *g, struct windowdata *vm_window)
 {
     Window root;
@@ -3796,24 +3797,22 @@ static int restack_windows(Ghandles *g, struct windowdata *vm_window)
 
     /* Traverse children_list, looking for bottom-most window that
      * need to be kept on top. The list is bottom-to-top, so we record only the
-     * first such window, and break as soon as we encounter our own window. */
+     * first such window. Unmapping keeps the stacking order, so our own
+     * window can already be below such a window when it is mapped again. */
 
     current_pos = -1;
     goal_pos = -1;
     for (i = 0; i < (int) children_count; i++) {
-        if (children_list[i] == vm_window->local_winid) {
+        if (children_list[i] == vm_window->local_winid)
             current_pos = i;
-            break;
-        } else if (goal_pos == -1 && should_keep_on_top(g, children_list[i]))
+        else if (goal_pos == -1 && should_keep_on_top(g, children_list[i]))
             goal_pos = i;
     }
 
     /* Reorder if needed */
 
-    if (current_pos != -1 && goal_pos != -1) {
+    if (current_pos != -1 && goal_pos != -1 && current_pos > goal_pos) {
         Window to_restack[2];
-
-        assert(current_pos > goal_pos);
 
         if (g->log_level > 0) {
             fprintf(stderr, "restack_windows: moving window 0x%x deeper\n",
@@ -3878,17 +3877,18 @@ static void handle_map(Ghandles * g, struct windowdata *vm_window)
         moveresize_vm_window(g, vm_window, false);
     vm_window->is_mapped = 1;
 
+    /* Put an override redirect window in its place before mapping it, so it
+     * isn't shown above a screensaver while the stacking order is queried.
+     * Raise it only if no screensaver is active. */
+    if (vm_window->override_redirect && restack_windows(g, vm_window) == -1)
+        XRaiseWindow(g->display, vm_window->local_winid);
+
     map_vm_window(g, vm_window);
 
     if (vm_window->override_redirect) {
         /* force window update to draw colorful frame, even when VM have not
          * sent any content yet */
         do_shm_update(g, vm_window, 0, 0, vm_window->width, vm_window->height);
-        if (restack_windows(g, vm_window) == -1) {
-            // Ensure override redirect window is raised after mapping
-            // But only if no screensaver is active
-            XRaiseWindow(g->display, vm_window->local_winid);
-        }
         XFlush(g->display);  // Ensure redraw and raise takes effect immediately
     }
 }
@@ -4593,7 +4593,7 @@ static void usage(FILE *stream)
     fprintf(stream, "          specify value as \"s:text\" for string, \"a:atom\" for atom, \"c:cardinal1,cardinal2,...\" for unsigned number(s)\n");
     fprintf(stream, " --title-name, -T\tprefix window titles with VM name\n");
     fprintf(stream, " --trayicon-mode\ttrayicon coloring mode (see below); default: tint\n");
-    fprintf(stream, " --screensaver-name\tscreensaver window name, can be repeated, default: xscreensaver\n");
+    fprintf(stream, " --screensaver-name\tscreensaver window name, can be repeated, default: xscreensaver, xfce4-screensaver\n");
     fprintf(stream, " --max-clipboard-size=SIZE\tmaximum clipboard size VM is allowed to send to global clipboard\n");
     fprintf(stream, " --max-clipboard-image-size=SIZE\tmaximum clipboard image size (bytes of RGBA) VM is allowed to send to global clipboard\n");
     fprintf(stream, " --help, -h\tshow command help\n");
@@ -4919,8 +4919,10 @@ static void parse_cmdline(Ghandles * g, int argc, char **argv)
         exit(1);
     }
 
-    if (screensaver_name_num == 0)
+    if (screensaver_name_num == 0) {
         g->screensaver_names[0] = "xscreensaver";
+        g->screensaver_names[1] = "xfce4-screensaver";
+    }
 
     if (argc != optind)
         errx(1, "GUI daemon takes no non-option arguments");
