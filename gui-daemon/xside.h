@@ -234,6 +234,7 @@ struct _global_handles {
     /* counters and other state */
     int clipboard_requested;    /* if clippoard content was requested by dom0 */
     uint32_t last_copy_xevent_time;  /* timestamp of keypress which triggered last copy */
+    time_t last_copy_time;           /* when that keypress was received */
     Window time_win; /* Window to set _NET_WM_USER_TIME on */
     /* signal was caught */
     int volatile reload_requested;
@@ -345,6 +346,9 @@ static inline void put_shm_image(
                       0),
         "xcb_shm_put_image");
 }
+
+/* X11 time is not used to order clipboard operations further apart than this */
+#define CLIPBOARD_OP_OLD_SEC (24 * 60 * 60)
 
 /* Inter-VM shared clipboard metadata (output is JSON)
  *
