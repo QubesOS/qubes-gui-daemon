@@ -112,10 +112,14 @@ class MicDeviceExtension(qubes.ext.Extension):
         if audiovm is None or not audiovm.is_running():
             return
 
-        untrusted_audio_input = audiovm.untrusted_qdb.read(
-            f"/audio-input-config/{vm.name}"
-        )
-        if untrusted_audio_input == b"1":
+        # An AudioVM can forge or hide the entry in its QubesDB, so ask dom0.
+        # For dom0 itself the entry is the one its recording reads.
+        dom0 = vm.app.domains[0]
+        if audiovm == dom0:
+            path = f"/audio-input-config/{vm.name}"
+        else:
+            path = f"/audio-input-allowed/{vm.name}"
+        if dom0.untrusted_qdb.read(path) == b"1":
             # (device, options)
             yield self.get_device(vm.app), {}
 
@@ -157,6 +161,9 @@ class MicDeviceExtension(qubes.ext.Extension):
                 )
         else:
             audiovm.untrusted_qdb.write(f"/audio-input-config/{vm.name}", "1")
+        vm.app.domains[0].untrusted_qdb.write(
+            f"/audio-input-allowed/{vm.name}", "1"
+        )
 
     # pylint: disable=unused-argument
     @qubes.ext.handler("device-pre-detach:mic")
@@ -192,6 +199,9 @@ class MicDeviceExtension(qubes.ext.Extension):
                 )
         else:
             audiovm.untrusted_qdb.write(f"/audio-input-config/{vm.name}", "0")
+        vm.app.domains[0].untrusted_qdb.write(
+            f"/audio-input-allowed/{vm.name}", "0"
+        )
 
     @qubes.ext.handler("device-pre-assign:mic")
     async def on_device_assign_mic(self, vm, event, device, options):
@@ -205,41 +215,37 @@ class MicDeviceExtension(qubes.ext.Extension):
     @qubes.ext.handler("property-set:audiovm")
     def on_property_set(self, subject, event, name, newvalue, oldvalue=None):
         # pylint: disable=too-many-arguments
-        if not subject.is_running() or not newvalue:
+        if not subject.is_running() or newvalue == oldvalue:
             return
-        if not newvalue.is_running():
+        old_running = oldvalue and oldvalue.is_running()
+        new_running = newvalue and newvalue.is_running()
+        if newvalue and not new_running:
             subject.log.warning(
                 f"Cannot attach mic to {subject}: "
                 f"AudioVM '{newvalue}' is powered off."
             )
-        if newvalue == oldvalue:
-            return
-        if oldvalue and oldvalue.is_running():
-            mic_allowed = oldvalue.untrusted_qdb.read(
-                f"/audio-input-config/{subject.name}"
-            )
-            if mic_allowed is None:
-                return
-            try:
-                mic_allowed_value = mic_allowed.decode("ascii")
-            except UnicodeError:
-                # pylint: disable=raise-missing-from
-                raise qubes.exc.QubesVMError(
-                    subject,
-                    f"Cannot decode ASCII value for "
-                    f"'/audio-input-config/{subject.name}'",
-                )
-            if mic_allowed_value in ("0", "1"):
-                newvalue.untrusted_qdb.write(
-                    f"/audio-input-config/{subject.name}",
-                    mic_allowed_value,
-                )
-            else:
-                raise qubes.exc.QubesVMError(
-                    subject,
-                    f"Invalid value '{mic_allowed_value}' for "
-                    f"'/audio-input-config/{subject.name}' from {oldvalue}",
-                )
+        dom0 = subject.app.domains[0]
+        allowed = f"/audio-input-allowed/{subject.name}"
+        config = f"/audio-input-config/{subject.name}"
+        mic_allowed = "0"
+        if old_running and new_running:
+            # Take the state from dom0: an AudioVM is untrusted and may forge
+            # the entry to get access to the physical microphone.
+            if dom0.untrusted_qdb.read(allowed) == b"1":
+                mic_allowed = "1"
+        else:
+            # The microphone does not move, so forget the authorization: it
+            # must not come back on a later switch.
+            dom0.untrusted_qdb.rm(allowed)
+        if oldvalue == dom0:
+            # dom0 stops serving the qube, do not leave its recording armed
+            dom0.untrusted_qdb.write(config, "0")
+        if new_running:
+            newvalue.untrusted_qdb.write(config, mic_allowed)
+
+    @qubes.ext.handler("property-reset:audiovm")
+    def on_property_reset(self, subject, event, name, oldvalue=None):
+        self.on_property_set(subject, event, name, subject.audiovm, oldvalue)
 
     @qubes.ext.handler("domain-init", "domain-load")
     def on_domain_init_load(self, vm, event):
@@ -284,6 +290,15 @@ class MicDeviceExtension(qubes.ext.Extension):
 
     @qubes.ext.handler("domain-qdb-create")
     def on_domain_qdb_create(self, vm, event):
+        dom0 = vm.app.domains[0]
+        # a new QubesDB has no microphone attached: not the one of this qube,
+        # and not those of the qubes this AudioVM serves
+        for qube in vm.app.domains:
+            if qube == vm or getattr(qube, "audiovm", None) == vm:
+                dom0.untrusted_qdb.rm(f"/audio-input-allowed/{qube.name}")
+        if vm.audiovm != dom0:
+            # do not leave a recording armed from an earlier start
+            dom0.untrusted_qdb.rm(f"/audio-input-config/{vm.name}")
         if vm.audiovm and vm.audiovm.is_running():
             # Remove previous config, status and request entries on audiovm start
             vm.audiovm.untrusted_qdb.rm(f"/audio-input-config/{vm.name}")
