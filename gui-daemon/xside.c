@@ -1114,7 +1114,8 @@ static void get_qubes_clipboard(Ghandles *g, char **data, int *len, uint32_t ev_
 }
 
 /* caller must take inter_appviewer_lock first */
-static bool clipboard_holds_image(bool logging, unsigned int *width, unsigned int *height)
+static bool clipboard_holds_image(bool logging, const char *source_vm,
+        size_t source_vm_len, unsigned int *width, unsigned int *height)
 {
     struct clipboard_metadata metadata = {0};
 
@@ -1122,6 +1123,16 @@ static bool clipboard_holds_image(bool logging, unsigned int *width, unsigned in
         return false;
     if (metadata.data_type != CLIPBOARD_DATA_IMAGE || metadata.cleared)
         return false;
+    /* the policy is evaluated for the source file's owner; reject an image
+     * whose metadata names a different owner */
+    if (source_vm_len != strlen(metadata.vmname) ||
+        memcmp(source_vm, metadata.vmname, source_vm_len) != 0) {
+        if (logging)
+            fprintf(stderr,
+                "Clipboard image source '%s' does not match metadata vmname '%s'\n",
+                source_vm, metadata.vmname);
+        return false;
+    }
     *width = metadata.image_width;
     *height = metadata.image_height;
     return true;
@@ -1726,28 +1737,30 @@ static bool evaluate_clipboard_policy_socket(
     }
 }
 
-static int evaluate_clipboard_policy(Ghandles * g, bool is_image) {
+/* caller must take inter_appviewer_lock first */
+static ssize_t read_clipboard_source_vm(char *source_vm, size_t size) {
     int fd;
     ssize_t len;
-    char source_vm[255];
-    bool result;
 
     fd = open(QUBES_CLIPBOARD_FILENAME ".source", O_RDONLY);
     if (fd < 0)
-        return 0;
+        return -1;
 
-    len = read(fd, source_vm, sizeof(source_vm)-1);
+    len = read(fd, source_vm, size - 1);
     if (len < 0) {
         perror("read");
         close(fd);
-        return 0;
+        return -1;
     }
     close(fd);
-    if (len == 0) {
-        /* empty clipboard */
-        return 0;
-    }
     source_vm[len] = 0;
+    return len;
+}
+
+static int evaluate_clipboard_policy(Ghandles * g, const char *source_vm,
+        bool is_image) {
+    bool result;
+
     if (g->in_dom0)
         result = evaluate_clipboard_policy_dom0(g, source_vm, is_image);
     else
@@ -1862,9 +1875,16 @@ static int is_special_keypress(Ghandles * g, const XKeyEvent * ev, XID remote_wi
                 }
         }
         unsigned int image_width = 0, image_height = 0;
+        char source_vm[255];
+        ssize_t source_vm_len = read_clipboard_source_vm(source_vm, sizeof(source_vm));
+        if (source_vm_len <= 0) {
+            /* empty clipboard or unreadable source */
+            inter_appviewer_lock(g, 0);
+            return 1;
+        }
         bool is_image = clipboard_holds_image(g->log_level > 0,
-                &image_width, &image_height);
-        if (!evaluate_clipboard_policy(g, is_image)) {
+                source_vm, (size_t)source_vm_len, &image_width, &image_height);
+        if (!evaluate_clipboard_policy(g, source_vm, is_image)) {
             inter_appviewer_lock(g, 0);
             return 1;
         }
