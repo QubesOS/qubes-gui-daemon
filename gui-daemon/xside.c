@@ -2480,11 +2480,50 @@ static void handle_configure_from_vm(Ghandles * g, struct windowdata *vm_window)
     }
 }
 
+/* Record keyboard grab state for the purpose of adjusting
+ * MSG_KEYMAP_NOTIFY. This runs when the event arrives, because the event
+ * can wait in the queue of events_max_delay and the grab must be known
+ * meanwhile.
+ */
+static void update_keyboard_grab_state(Ghandles * g, const XFocusChangeEvent * ev)
+{
+    if (ev->mode == NotifyGrab || ev->mode == NotifyWhileGrabbed)
+        g->keyboard_grabbed_by_other = true;
+    else if (ev->type == FocusIn)
+        g->keyboard_grabbed_by_other = false;
+}
+
+/* XCheckIfEvent() callback: note the grab state of every focus event that
+ * Xlib has queued, and never take an event out of the queue. */
+static Bool note_queued_grab(Display * dpy, XEvent * ev, XPointer arg)
+{
+    (void) dpy;
+    if (ev->type == FocusIn || ev->type == FocusOut)
+        update_keyboard_grab_state((Ghandles *) arg, &ev->xfocus);
+    return False;
+}
+
 static void send_keymap_notify(Ghandles * g, bool focused)
 {
     struct msg_hdr hdr;
     struct msg_keymap_notify keymap = { { 0 } };
     _Static_assert(sizeof(g->pressed_keys) == sizeof(keymap.keys));
+
+    if (focused) {
+        Window focus_win;
+        int revert_to;
+        XEvent queued;
+
+        /* The event behind this call can be old: send the keys only if one
+         * of our windows still has the focus and nobody holds the grab.
+         * XGetInputFocus() reads the events that the server sent until now,
+         * so a grab that started after this event is queued by now. */
+        XGetInputFocus(g->display, &focus_win, &revert_to);
+        XCheckIfEvent(g->display, &queued, note_queued_grab, (XPointer) g);
+        if (g->keyboard_grabbed_by_other ||
+            !list_lookup(g->wid2windowdata, focus_win))
+            focused = false;
+    }
 
     if (focused) {
         XQueryKeymap(g->display, keymap.keys);
@@ -2576,14 +2615,6 @@ static void process_xevent_focus(Ghandles * g, const XFocusChangeEvent * ev)
     struct msg_focus k;
     CHECK_NONMANAGED_WINDOW(g, ev->window);
 
-    /* Record keyboard grab state for the purpose of adjusting
-     * MSG_KEYMAP_NOTIFY
-     */
-    if (ev->mode == NotifyGrab || ev->mode == NotifyWhileGrabbed)
-        g->keyboard_grabbed_by_other = true;
-    else if (ev->type == FocusIn)
-        g->keyboard_grabbed_by_other = false;
-
     /* Ignore everything other than normal, non-temporary focus change. In
      * practice it ignores NotifyGrab and NotifyUngrab. VM does not have any
      * way to grab focus in dom0, so it shouldn't care about those events. Grab
@@ -2594,7 +2625,7 @@ static void process_xevent_focus(Ghandles * g, const XFocusChangeEvent * ev)
         return;
 
     if (ev->type == FocusIn) {
-        send_keymap_notify(g, true);
+        send_keymap_notify(g, !g->keyboard_grabbed_by_other);
     }
     hdr.type = MSG_FOCUS;
     hdr.window = vm_window->remote_winid;
@@ -3005,7 +3036,8 @@ static void process_xevent_xembed(Ghandles * g, const XClientMessageEvent * ev)
         struct msg_hdr hdr;
         struct msg_focus k;
 
-        send_keymap_notify(g, true);
+        send_keymap_notify(g, vm_window->is_docked &&
+                           !g->keyboard_grabbed_by_other);
         hdr.type = MSG_FOCUS;
         hdr.window = vm_window->remote_winid;
         k.type = FocusIn;
@@ -3244,6 +3276,8 @@ static void process_xevent(Ghandles * g)
 {
     XEvent event_buffer;
     XNextEvent(g->display, &event_buffer);
+    if (event_buffer.type == FocusIn || event_buffer.type == FocusOut)
+        update_keyboard_grab_state(g, &event_buffer.xfocus);
     if (g->ebuf_max_delay > 0) {
         switch (event_buffer.type) {
         case ConfigureNotify:
