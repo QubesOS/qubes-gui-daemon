@@ -360,7 +360,7 @@ static void send_rec_data(pa_stream *s, struct userdata *u, bool discard_overrun
 
     assert(u);
 
-    if (!u->rec_allowed || u->rec_stream_connect_in_progress)
+    if (!u->rec_allowed || u->rec_stream_connect_in_progress || !u->rec_stream)
         return;
 
     assert(s);
@@ -464,7 +464,7 @@ static void vchan_rec_callback(pa_mainloop_api *UNUSED(a),
                 if (!qdb_write(u->qdb, u->qdb_request_path, "1", 1)) {
                     pacat_log("Failed to write QubesDB %s: %s", u->qdb_request_path, strerror(errno));
                 }
-                if (u->rec_allowed && !u->rec_stream_connect_in_progress) {
+                if (u->rec_allowed && !u->rec_stream_connect_in_progress && u->rec_stream) {
                     pacat_log("Recording start");
                     pa_stream_cork(u->rec_stream, 0, NULL, u);
                 } else if (!u->rec_allowed)
@@ -477,7 +477,7 @@ static void vchan_rec_callback(pa_mainloop_api *UNUSED(a),
                 if (!qdb_write(u->qdb, u->qdb_request_path, "0", 1)) {
                     pacat_log("Failed to write QubesDB %s: %s", u->qdb_request_path, strerror(errno));
                 }
-                if (u->rec_allowed && !u->rec_stream_connect_in_progress) {
+                if (u->rec_allowed && !u->rec_stream_connect_in_progress && u->rec_stream) {
                     pacat_log("Recording stop");
                     pa_stream_cork(u->rec_stream, 1, NULL, u);
                 }
@@ -514,6 +514,22 @@ static void vchan_rec_callback(pa_mainloop_api *UNUSED(a),
     }
     /* send the data if space is available */
     send_rec_data(u->rec_stream, u, false);
+}
+
+/*
+ * Drop a failed recording stream, but keep the playback one running. The most
+ * common reason is no recording source being available, so
+ * context_subscribe_callback() will try again when sources change.
+ */
+static void rec_stream_failed(struct userdata *u) {
+    g_mutex_lock(&u->prop_mutex);
+    pa_stream_unref(u->rec_stream);
+    u->rec_stream = NULL;
+    u->rec_stream_connect_in_progress = false;
+    if (!qdb_write(u->qdb, u->qdb_status_path, "0", 1)) {
+        pacat_log("Failed to write QubesDB %s: %s", u->qdb_status_path, strerror(errno));
+    }
+    g_mutex_unlock(&u->prop_mutex);
 }
 
 /* This routine is called whenever the stream state changes */
@@ -585,6 +601,12 @@ static void stream_state_callback(pa_stream *s, void *userdata) {
         case PA_STREAM_FAILED:
             if (pa_context_errno(pa_stream_get_context(s)) == PA_ERR_CONNECTIONTERMINATED) {
                 /* handled at context level */
+                break;
+            }
+            if (u->rec_stream == s) {
+                pacat_log("Recording stream error: %s, waiting for a source",
+                        pa_strerror(pa_context_errno(pa_stream_get_context(s))));
+                rec_stream_failed(u);
                 break;
             }
             /* fallthrough */
@@ -703,6 +725,10 @@ static bool connect_disconnect_rec_stream_locked(
             u->rec_allowed = false;
             u->rec_stream_connect_in_progress = false;
         }
+    } else if (!u->rec_stream) {
+        /* the stream failed before, nothing to disconnect */
+        u->rec_stream_connect_in_progress = false;
+        return true;
     } else {
         if (pa_stream_disconnect(u->rec_stream) < 0) {
             pacat_log("pa_stream_disconnect() failed: %s",
@@ -729,12 +755,29 @@ static bool connect_disconnect_rec_stream(
 
 
 
+/* This is called when a source or the default source changes */
+static void context_subscribe_callback(pa_context *UNUSED(c),
+        pa_subscription_event_type_t t, uint32_t UNUSED(idx), void *userdata) {
+    struct userdata *u = userdata;
+
+    if ((t & PA_SUBSCRIPTION_EVENT_TYPE_MASK) == PA_SUBSCRIPTION_EVENT_REMOVE)
+        return;
+
+    g_mutex_lock(&u->prop_mutex);
+    /* recording is allowed, but its stream has failed: try again */
+    if (u->rec_allowed && !u->rec_stream && u->rec_stdio_event
+            && !u->rec_stream_connect_in_progress)
+        connect_disconnect_rec_stream_locked(u, false, true);
+    g_mutex_unlock(&u->prop_mutex);
+}
+
 /* This is called whenever the context status changes */
 static void context_state_callback(pa_context *c, void *userdata) {
     struct userdata *u = userdata;
     pa_stream_flags_t flags = 0;
     pa_cvolume cvolume = {2, {u->volume, u->volume}};
     pa_cvolume *vol = NULL;
+    pa_operation *o;
 
     assert(c);
 
@@ -795,6 +838,14 @@ static void context_state_callback(pa_context *c, void *userdata) {
                 pacat_log("pa_stream_connect_playback() failed: %s", pa_strerror(pa_context_errno(c)));
                 goto fail;
             }
+
+            /* get notified when a recording source appears */
+            pa_context_set_subscribe_callback(c, context_subscribe_callback, u);
+            o = pa_context_subscribe(c,
+                    PA_SUBSCRIPTION_MASK_SOURCE | PA_SUBSCRIPTION_MASK_SERVER,
+                    NULL, NULL);
+            if (o)
+                pa_operation_unref(o);
 
             u->rec_requested = 0;
 
