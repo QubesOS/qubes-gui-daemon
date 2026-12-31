@@ -127,7 +127,8 @@ struct windowdata {
      * manager may not have mapped the window for it yet */
     bool map_request_pending;
     unsigned long map_request_serial; /* request serial of that XMapWindow() */
-    int is_docked;        /* is it docked tray icon */
+    int is_docked;        /* is it docked tray icon: 1 - waiting for a tray to
+                             embed it, 2 - embedded by a tray */
     XID remote_winid;    /* window id on VM side */
     Window local_winid;    /* window id on X side */
     Window local_frame_winid; /* window id of frame window created by window manager */
@@ -190,6 +191,7 @@ struct _global_handles {
     Atom xembed_message;    /* Atom: _XEMBED */
     Atom xembed_info;    /* Atom: _XEMBED_INFO */
     Atom wm_state;         /* Atom: _NET_WM_STATE */
+    Atom icccm_wm_state;   /* Atom: WM_STATE */
     Atom wm_state_fullscreen; /* Atom: _NET_WM_STATE_FULLSCREEN */
     Atom wm_state_demands_attention; /* Atom: _NET_WM_STATE_DEMANDS_ATTENTION */
     Atom wm_state_hidden;    /* Atom: _NET_WM_STATE_HIDDEN */

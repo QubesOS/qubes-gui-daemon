@@ -119,6 +119,7 @@ static int (*default_x11_io_error_handler)(Display *dpy);
 static void inter_appviewer_lock(Ghandles *g, int mode);
 static void release_mapped_mfns(Ghandles * g, struct windowdata *vm_window);
 static void print_backtrace(void);
+static void recover_docked_window(Ghandles * g, struct windowdata *vm_window);
 static void parse_cmdline_prop(Ghandles *g);
 
 static void show_message(Ghandles *g, const char *prefix, const char *msg,
@@ -601,6 +602,7 @@ static void intern_global_atoms(Ghandles *const g) {
         { &g->xembed_message, "_XEMBED" },
         { &g->xembed_info, "_XEMBED_INFO" },
         { &g->wm_state, "_NET_WM_STATE" },
+        { &g->icccm_wm_state, "WM_STATE" },
         { &g->wm_state_fullscreen, "_NET_WM_STATE_FULLSCREEN" },
         { &g->wm_state_demands_attention, "_NET_WM_STATE_DEMANDS_ATTENTION" },
         { &g->wm_state_hidden, "_NET_WM_STATE_HIDDEN" },
@@ -2040,6 +2042,8 @@ static void process_xevent_reparent(Ghandles *g, XReparentEvent *ev) {
             ev->send_event,
             (int) vm_window->local_winid, (int) vm_window->remote_winid,
             (int)ev->parent, (int)vm_window->local_frame_winid);
+    if (vm_window->is_docked)
+        recover_docked_window(g, vm_window);
 }
 
 /* send configure request for specified VM window */
@@ -2925,7 +2929,9 @@ static void process_xevent_propertynotify(Ghandles *g, const XPropertyEvent *con
         return;
     }
     CHECK_NONMANAGED_WINDOW(g, ev->window);
-    if (ev->atom == g->wm_state) {
+    if (ev->atom == g->icccm_wm_state && vm_window->is_docked) {
+        recover_docked_window(g, vm_window);
+    } else if (ev->atom == g->wm_state) {
         if (!vm_window->is_mapped)
             return;
         if (ev->state == PropertyNewValue) {
@@ -2990,7 +2996,8 @@ static void process_xevent_xembed(Ghandles * g, const XClientMessageEvent * ev)
     if (ev->data.l[1] == XEMBED_EMBEDDED_NOTIFY) {
         if (vm_window->is_docked < 2) {
             vm_window->is_docked = 2;
-            if (!vm_window->is_mapped && !g->invisible)
+            if (!vm_window->is_mapped && !g->invisible &&
+                    vm_window->local_frame_winid)
                 XMapWindow(g->display, ev->window);
             /* move tray to correct position in VM */
             if (fix_docked_xy
@@ -3000,6 +3007,8 @@ static void process_xevent_xembed(Ghandles * g, const XClientMessageEvent * ev)
                            vm_window->width,
                            vm_window->height);
             }
+            /* it may be back on the root window already */
+            recover_docked_window(g, vm_window);
         }
     } else if (ev->data.l[1] == XEMBED_FOCUS_IN) {
         struct msg_hdr hdr;
@@ -3039,6 +3048,58 @@ static void dock_window(Ghandles * g, struct windowdata *vm_window, Window tray)
     msg.display = g->display;
     XSendEvent(msg.display, msg.window, False, NoEventMask,
            (XEvent *) & msg);
+    vm_window->is_docked = 1;
+}
+
+static void dock_in_current_tray(Ghandles * g, struct windowdata *vm_window)
+{
+    Window tray = XGetSelectionOwner(g->display, g->tray_selection);
+    if (tray != None)
+        dock_window(g, vm_window, tray);
+}
+
+/* Check WM_STATE, which a window manager sets on the windows it manages */
+static bool is_managed_by_wm(Ghandles * g, struct windowdata *vm_window)
+{
+    Atom type;
+    int format;
+    unsigned long nitems, bytesleft;
+    long *state = NULL;
+    bool managed;
+
+    managed = XGetWindowProperty(g->display, vm_window->local_winid,
+            g->icccm_wm_state, 0, 1, False, g->icccm_wm_state, &type, &format,
+            &nitems, &bytesleft, (unsigned char **)&state) == Success
+        && nitems == 1 && *state != WithdrawnState;
+    if (state)
+        XFree(state);
+    return managed;
+}
+
+/* When a tray exits, its icons return to the root window, and a window manager
+ * can take them for normal windows. Make it release the icon, and dock the
+ * icon again only after that, as otherwise the new tray and the window manager
+ * would compete for it. Do not dock an icon that still waits for the tray: a
+ * tray that gets several requests can keep embedding and releasing the icon. */
+static void recover_docked_window(Ghandles * g, struct windowdata *vm_window)
+{
+    if (!is_managed_by_wm(g, vm_window)) {
+        if (vm_window->is_docked == 2 && !vm_window->local_frame_winid)
+            dock_in_current_tray(g, vm_window);
+    } else if (XGetSelectionOwner(g->display, g->tray_selection) == None) {
+        XWithdrawWindow(g->display, vm_window->local_winid, g->screen);
+    } else {
+        /* The tray may already have the icon, so do not unmap it. Send only
+         * the synthetic UnmapNotify from ICCCM 4.1.4. */
+        XUnmapEvent ev = {
+            .type = UnmapNotify,
+            .event = g->root_win,
+            .window = vm_window->local_winid,
+        };
+        XSendEvent(g->display, g->root_win, False,
+               SubstructureRedirectMask | SubstructureNotifyMask,
+               (XEvent *) & ev);
+    }
 }
 
 static void dock_all_windows(Ghandles *g, Window tray)
@@ -3957,10 +4018,11 @@ static void handle_unmap(Ghandles * g, struct windowdata *vm_window)
  * Rest of XEMBED protocol is catched in VM */
 static void handle_dock(Ghandles * g, struct windowdata *vm_window)
 {
-    Window tray;
     if (g->log_level > 0)
         fprintf(stderr, "docking window 0x%x\n",
             (int) vm_window->local_winid);
+    if (vm_window->is_docked)
+        return;
     if (vm_window->is_mapped) {
         fprintf(stderr, "cannot dock mapped window 0x%x\n",
                 (int) vm_window->local_winid);
@@ -3976,10 +4038,7 @@ static void handle_dock(Ghandles * g, struct windowdata *vm_window)
         XChangeWindowAttributes(g->display, vm_window->local_winid,
                 CWOverrideRedirect, &attr);
     }
-    tray = XGetSelectionOwner(g->display, g->tray_selection);
-    if (tray != None) {
-        dock_window(g, vm_window, tray);
-    }
+    dock_in_current_tray(g, vm_window);
     vm_window->is_docked = 1;
 }
 
