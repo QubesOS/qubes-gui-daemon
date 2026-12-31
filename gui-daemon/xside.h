@@ -276,6 +276,7 @@ struct _global_handles {
     int xen_fd; /* O_PATH file descriptor to /dev/xen/gntdev */
     int xen_dir_fd; /* file descriptor to /dev/xen */
     bool permit_subwindows : 1; /* Permit subwindows */
+    bool keyboard_grabbed : 1; /* another client grabbed the keyboard, VM has no input focus */
     uint32_t ebuf_max_delay;
     /* ebuf state */
     TAILQ_HEAD(tailhead, ebuf_entry) ebuf_head;

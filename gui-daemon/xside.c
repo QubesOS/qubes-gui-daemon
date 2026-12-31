@@ -2477,6 +2477,39 @@ static void handle_configure_from_vm(Ghandles * g, struct windowdata *vm_window)
     }
 }
 
+/* Tell the VM which keys are down, so that it releases the others.
+ * XQueryKeymap() lists the keys held on the whole X server, including the ones
+ * typed into dom0 and into other qubes. Pass on every key only while one of
+ * the VM windows has the input focus, otherwise only the modifiers, which the
+ * VM needs to handle clicks and scrolling. A keyboard grab by another client
+ * leaves the X input focus unchanged, so g->keyboard_grabbed tracks it.
+ */
+static void send_keymap_notify(Ghandles * g)
+{
+    struct msg_hdr hdr;
+    struct msg_keymap_notify keymap = { { 0 } };
+    char down[32];
+    Window focus;
+    int revert;
+    XModifierKeymap *modmap;
+
+    XQueryKeymap(g->display, down);
+    XGetInputFocus(g->display, &focus, &revert);
+    if (list_lookup(g->wid2windowdata, focus) && !g->keyboard_grabbed) {
+        memcpy(keymap.keys, down, sizeof(down));
+    } else if ((modmap = XGetModifierMapping(g->display))) {
+        /* unused slots are keycode 0, which is never down */
+        for (int i = 0; i < 8 * modmap->max_keypermod; i++) {
+            KeyCode key = modmap->modifiermap[i];
+            keymap.keys[key / 8] |= down[key / 8] & (1 << (key % 8));
+        }
+        XFreeModifiermap(modmap);
+    }
+    hdr.type = MSG_KEYMAP_NOTIFY;
+    hdr.window = 0;
+    write_message(g->vchan, hdr, keymap);
+}
+
 /* handle local Xserver event: EnterNotify, LeaveNotify
  * send it to VM, but alwo we use it to fix docked
  * window position */
@@ -2486,13 +2519,8 @@ static void process_xevent_crossing(Ghandles * g, const XCrossingEvent * ev)
     struct msg_crossing k;
     CHECK_NONMANAGED_WINDOW(g, ev->window);
 
-    if (ev->type == EnterNotify) {
-        char keys[32];
-        XQueryKeymap(g->display, keys);
-        hdr.type = MSG_KEYMAP_NOTIFY;
-        hdr.window = 0;
-        write_message(g->vchan, hdr, keys);
-    }
+    if (ev->type == EnterNotify)
+        send_keymap_notify(g);
     /* move tray to correct position in VM */
     if (vm_window->is_docked &&
         fix_docked_xy(g, vm_window, "process_xevent_crossing")) {
@@ -2538,6 +2566,15 @@ static void process_xevent_focus(Ghandles * g, const XFocusChangeEvent * ev)
     struct msg_focus k;
     CHECK_NONMANAGED_WINDOW(g, ev->window);
 
+    /* While another client grabs the keyboard, the VM does not get the keys,
+     * although it can still be the focus window. Any other FocusIn ends the
+     * grab for it, a grab ending elsewhere does not send events to the VM.
+     */
+    if (ev->mode == NotifyGrab || ev->mode == NotifyWhileGrabbed)
+        g->keyboard_grabbed = true;
+    else if (ev->type == FocusIn)
+        g->keyboard_grabbed = false;
+
     /* Ignore everything other than normal, non-temporary focus change. In
      * practice it ignores NotifyGrab and NotifyUngrab. VM does not have any
      * way to grab focus in dom0, so it shouldn't care about those events. Grab
@@ -2547,13 +2584,8 @@ static void process_xevent_focus(Ghandles * g, const XFocusChangeEvent * ev)
     if (ev->mode != NotifyNormal && ev->mode != NotifyWhileGrabbed)
         return;
 
-    if (ev->type == FocusIn) {
-        char keys[32];
-        XQueryKeymap(g->display, keys);
-        hdr.type = MSG_KEYMAP_NOTIFY;
-        hdr.window = 0;
-        write_message(g->vchan, hdr, keys);
-    }
+    if (ev->type == FocusIn)
+        send_keymap_notify(g);
     hdr.type = MSG_FOCUS;
     hdr.window = vm_window->remote_winid;
     k.type = ev->type;
@@ -2962,11 +2994,7 @@ static void process_xevent_xembed(Ghandles * g, const XClientMessageEvent * ev)
     } else if (ev->data.l[1] == XEMBED_FOCUS_IN) {
         struct msg_hdr hdr;
         struct msg_focus k;
-        char keys[32];
-        XQueryKeymap(g->display, keys);
-        hdr.type = MSG_KEYMAP_NOTIFY;
-        hdr.window = 0;
-        write_message(g->vchan, hdr, keys);
+        send_keymap_notify(g);
         hdr.type = MSG_FOCUS;
         hdr.window = vm_window->remote_winid;
         k.type = FocusIn;
