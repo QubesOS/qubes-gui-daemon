@@ -253,6 +253,7 @@ struct _global_handles {
     KeySym copy_seq_key;    /* key for secure-copy key sequence */
     int paste_seq_mask;    /* modifiers mask for secure-paste key sequence */
     KeySym paste_seq_key;    /* key for secure-paste key sequence */
+    char pressed_keys[32];   /* bitmap of keys currently pressed within the VM */
     unsigned int clipboard_buffer_size;    /* maximum clipboard size limit */
     unsigned int clipboard_image_buffer_size;    /* maximum clipboard image size limit */
     int qrexec_clipboard;    /* 0: use GUI protocol to fetch/put clipboard, 1: use qrexec */
@@ -276,6 +277,7 @@ struct _global_handles {
     int xen_fd; /* O_PATH file descriptor to /dev/xen/gntdev */
     int xen_dir_fd; /* file descriptor to /dev/xen */
     bool permit_subwindows : 1; /* Permit subwindows */
+    bool keyboard_grabbed_by_other : 1; /* Somebody else grabbed the keyboard */
     uint32_t ebuf_max_delay;
     /* ebuf state */
     TAILQ_HEAD(tailhead, ebuf_entry) ebuf_head;
@@ -369,5 +371,10 @@ struct clipboard_metadata {
 };
 
 #define QUBES_NO_SHM_SEGMENT ((xcb_shm_seg_t)-1)
+
+static inline void set_bit(char *words, int bit, bool state) {
+    words[bit / 8] = (words[bit / 8] & ~(1 << (bit % 8))) |
+        (state ? (1 << (bit % 8)) : 0);
+}
 
 #endif /* QUBES_XSIDE_H */
