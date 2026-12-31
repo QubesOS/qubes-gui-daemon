@@ -4961,7 +4961,7 @@ static void parse_cmdline(Ghandles * g, int argc, char **argv)
     if (screensaver_name_num == 0) {
         g->screensaver_names[0] = "xscreensaver";
         g->screensaver_names[1] = "xfce4-screensaver";
-        g->screensaver_names[1] = "kscreenlocker_greet";
+        g->screensaver_names[2] = "kscreenlocker_greet";
     }
 
     if (argc != optind)
