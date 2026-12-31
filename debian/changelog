@@ -1,3 +1,16 @@
+qubes-gui-daemon (4.3.22-1) unstable; urgency=medium
+
+  [ faycalbaklouti ]
+  * Recognize xfce4-screensaver as a screensaver by default
+  * Keep qube popups below the lock screen when they are mapped
+
+  [ Marek Marczykowski-Górecki ]
+  * xside: include KDE screenlocker in the default screenlockers list
+  * xside: do not send non-modifier keys to non-focused windows
+  * xside: do not send full keymap event also when keyboard is grabbed
+
+ -- Marek Marczykowski-Górecki <marmarek@invisiblethingslab.com>  Thu, 31 Dec 2026 20:44:43 +0100
+
 qubes-gui-daemon (4.3.21-1) unstable; urgency=medium
 
   [ faycalbaklouti ]
