@@ -4593,7 +4593,7 @@ static void usage(FILE *stream)
     fprintf(stream, "          specify value as \"s:text\" for string, \"a:atom\" for atom, \"c:cardinal1,cardinal2,...\" for unsigned number(s)\n");
     fprintf(stream, " --title-name, -T\tprefix window titles with VM name\n");
     fprintf(stream, " --trayicon-mode\ttrayicon coloring mode (see below); default: tint\n");
-    fprintf(stream, " --screensaver-name\tscreensaver window name, can be repeated, default: xscreensaver, xfce4-screensaver\n");
+    fprintf(stream, " --screensaver-name\tscreensaver window name, can be repeated, default: xscreensaver, xfce4-screensaver, kscreenlocker_greet\n");
     fprintf(stream, " --max-clipboard-size=SIZE\tmaximum clipboard size VM is allowed to send to global clipboard\n");
     fprintf(stream, " --max-clipboard-image-size=SIZE\tmaximum clipboard image size (bytes of RGBA) VM is allowed to send to global clipboard\n");
     fprintf(stream, " --help, -h\tshow command help\n");
@@ -4922,6 +4922,7 @@ static void parse_cmdline(Ghandles * g, int argc, char **argv)
     if (screensaver_name_num == 0) {
         g->screensaver_names[0] = "xscreensaver";
         g->screensaver_names[1] = "xfce4-screensaver";
+        g->screensaver_names[1] = "kscreenlocker_greet";
     }
 
     if (argc != optind)
