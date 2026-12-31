@@ -1950,6 +1950,9 @@ static void process_xevent_keypress(Ghandles * g, const XKeyEvent * ev)
     hdr.type = MSG_KEYPRESS;
     hdr.window = vm_window->remote_winid;
     write_message(g->vchan, hdr, k);
+
+    assert(ev->keycode / 8 < sizeof(g->pressed_keys));
+    set_bit(g->pressed_keys, ev->keycode, ev->type == KeyPress);
 //      fprintf(stderr, "win 0x%x(0x%x) type=%d keycode=%d\n",
 //              (int) ev->window, hdr.window, k.type, k.keycode);
 }
@@ -2477,6 +2480,45 @@ static void handle_configure_from_vm(Ghandles * g, struct windowdata *vm_window)
     }
 }
 
+static void send_keymap_notify(Ghandles * g, bool focused)
+{
+    struct msg_hdr hdr;
+    struct msg_keymap_notify keymap = { { 0 } };
+    _Static_assert(sizeof(g->pressed_keys) == sizeof(keymap.keys));
+
+    if (focused) {
+        XQueryKeymap(g->display, keymap.keys);
+        /* synchronize local state too */
+        memcpy(g->pressed_keys, keymap.keys, sizeof(g->pressed_keys));
+    } else {
+        char key_state[32];
+        XModifierKeymap *modmap;
+
+        XQueryKeymap(g->display, key_state);
+        /* If window has no focus, send only modifiers and keys that were sent
+         * previously (to not trigger spurious key up events).
+         */
+        if (!(modmap = XGetModifierMapping(g->display))) {
+            fprintf(stderr, "XGetModifierMapping failed, not sending keymap\n");
+            return;
+        }
+        memcpy(keymap.keys, g->pressed_keys, sizeof(keymap.keys));
+
+        for (int i = 0; i < 8 * modmap->max_keypermod; i++) {
+            KeyCode key = modmap->modifiermap[i];
+            if (!key)
+                continue;
+
+            set_bit(keymap.keys, key, key_state[key / 8] & (1 << (key % 8)));
+        }
+
+        XFreeModifiermap(modmap);
+    }
+    hdr.type = MSG_KEYMAP_NOTIFY;
+    hdr.window = 0;
+    write_message(g->vchan, hdr, keymap);
+}
+
 /* handle local Xserver event: EnterNotify, LeaveNotify
  * send it to VM, but alwo we use it to fix docked
  * window position */
@@ -2487,11 +2529,7 @@ static void process_xevent_crossing(Ghandles * g, const XCrossingEvent * ev)
     CHECK_NONMANAGED_WINDOW(g, ev->window);
 
     if (ev->type == EnterNotify) {
-        char keys[32];
-        XQueryKeymap(g->display, keys);
-        hdr.type = MSG_KEYMAP_NOTIFY;
-        hdr.window = 0;
-        write_message(g->vchan, hdr, keys);
+        send_keymap_notify(g, ev->focus);
     }
     /* move tray to correct position in VM */
     if (vm_window->is_docked &&
@@ -2548,11 +2586,7 @@ static void process_xevent_focus(Ghandles * g, const XFocusChangeEvent * ev)
         return;
 
     if (ev->type == FocusIn) {
-        char keys[32];
-        XQueryKeymap(g->display, keys);
-        hdr.type = MSG_KEYMAP_NOTIFY;
-        hdr.window = 0;
-        write_message(g->vchan, hdr, keys);
+        send_keymap_notify(g, true);
     }
     hdr.type = MSG_FOCUS;
     hdr.window = vm_window->remote_winid;
@@ -2962,11 +2996,8 @@ static void process_xevent_xembed(Ghandles * g, const XClientMessageEvent * ev)
     } else if (ev->data.l[1] == XEMBED_FOCUS_IN) {
         struct msg_hdr hdr;
         struct msg_focus k;
-        char keys[32];
-        XQueryKeymap(g->display, keys);
-        hdr.type = MSG_KEYMAP_NOTIFY;
-        hdr.window = 0;
-        write_message(g->vchan, hdr, keys);
+
+        send_keymap_notify(g, true);
         hdr.type = MSG_FOCUS;
         hdr.window = vm_window->remote_winid;
         k.type = FocusIn;
