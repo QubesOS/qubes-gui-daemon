@@ -2275,7 +2275,7 @@ static void process_xevent_crossing(Ghandles * g, const XCrossingEvent * ev)
     CHECK_NONMANAGED_WINDOW(g, ev->window);
 
     if (ev->type == EnterNotify) {
-        send_keymap_notify(g, ev->focus);
+        send_keymap_notify(g, ev->focus && !g->keyboard_grabbed_by_other);
     }
     /* move tray to correct position in VM */
     if (vm_window->is_docked &&
@@ -2321,6 +2321,14 @@ static void process_xevent_focus(Ghandles * g, const XFocusChangeEvent * ev)
     struct msg_hdr hdr;
     struct msg_focus k;
     CHECK_NONMANAGED_WINDOW(g, ev->window);
+
+    /* Record keyboard grab state for the purpose of adjusting
+     * MSG_KEYMAP_NOTIFY
+     */
+    if (ev->mode == NotifyGrab || ev->mode == NotifyWhileGrabbed)
+        g->keyboard_grabbed_by_other = true;
+    else if (ev->type == FocusIn)
+        g->keyboard_grabbed_by_other = false;
 
     /* Ignore everything other than normal, non-temporary focus change. In
      * practice it ignores NotifyGrab and NotifyUngrab. VM does not have any
