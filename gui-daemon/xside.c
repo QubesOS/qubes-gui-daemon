@@ -505,9 +505,18 @@ static void update_work_area(Ghandles *g) {
     XFree(scratch);
     scratch = NULL;
     bool bad_work_area = false;
+    /*
+     * Read from the start of the property: a long_offset past its end makes
+     * the X server fail the request with BadValue, which x11_error_handler()
+     * treats as fatal, and _NET_CURRENT_DESKTOP can point past the end of
+     * _NET_WORKAREA (for example while a window manager changes the number
+     * of desktops, or when only one of the two properties is maintained).
+     */
+    const unsigned long work_area_items =
+        (current_desktop + 1UL) * desktop_coordinates_size;
+    const unsigned long *work_area;
     ret = XGetWindowProperty(g->display, g->root_win, g->wm_workarea,
-            current_desktop * desktop_coordinates_size,
-            desktop_coordinates_size, False, XA_CARDINAL, &act_type, &act_fmt,
+            0, work_area_items, False, XA_CARDINAL, &act_type, &act_fmt,
             &nitems, &bytesleft, (unsigned char**)&scratch);
     if (ret != Success) {
         fprintf(stderr, "Cannot obtain work area (ret %d)\n", ret);
@@ -523,7 +532,7 @@ static void update_work_area(Ghandles *g) {
         g->work_height = g->root_height;
         goto check_width_height;
     }
-    if (nitems != desktop_coordinates_size || act_fmt != 32 || act_type != XA_CARDINAL) {
+    if (nitems != work_area_items || act_fmt != 32 || act_type != XA_CARDINAL) {
         fprintf(stderr,
                 "Invalid _NET_WORKAREA property (window manager bug?):\n"
                 "   act_fmt %d (expected 32)\n"
@@ -534,14 +543,15 @@ static void update_work_area(Ghandles *g) {
                 "      y: %d\n"
                 "  width: %d\n"
                 " height: %d\n",
-                act_fmt, nitems, desktop_coordinates_size, act_type, XA_CARDINAL,
+                act_fmt, nitems, work_area_items, act_type, XA_CARDINAL,
                 g->work_x, g->work_y, g->work_width, g->work_height);
         XFree(scratch);
         scratch = NULL;
         goto check_width_height;
     }
+    work_area = scratch + current_desktop * desktop_coordinates_size;
     for (unsigned long s = 0; s < desktop_coordinates_size; ++s) {
-        if (scratch[s] > max_display_width) {
+        if (work_area[s] > max_display_width) {
             fprintf(stderr,
                     "WARNING: invalid work area (window manager bug?):\n"
                     "      x: %1$lu (limit %5$lu)\n"
@@ -553,7 +563,7 @@ static void update_work_area(Ghandles *g) {
                     "      y: %7$d\n"
                     "  width: %8$d\n"
                     " height: %9$d\n",
-                    scratch[0], scratch[1], scratch[2], scratch[3],
+                    work_area[0], work_area[1], work_area[2], work_area[3],
                     max_display_width,
                     g->work_x, g->work_y, g->work_width, g->work_height);
             bad_work_area = true;
@@ -561,14 +571,14 @@ static void update_work_area(Ghandles *g) {
         }
     }
     if (!bad_work_area) {
-        g->work_x = scratch[0];
-        g->work_y = scratch[1];
-        g->work_width = scratch[2];
-        g->work_height = scratch[3];
+        g->work_x = work_area[0];
+        g->work_y = work_area[1];
+        g->work_width = work_area[2];
+        g->work_height = work_area[3];
     }
     if (g->log_level > 0)
         fprintf(stderr, "work area %lu %lu %lu %lu\n",
-                scratch[0], scratch[1], scratch[2], scratch[3]);
+                work_area[0], work_area[1], work_area[2], work_area[3]);
     if (scratch != NULL)
         XFree(scratch);
 
