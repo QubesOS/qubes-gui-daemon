@@ -25,6 +25,7 @@
 #define _GNU_SOURCE 1
 #include <stdio.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <err.h>
 #include <sys/types.h>
@@ -1256,7 +1257,9 @@ static int run_clipboard_rpc(Ghandles * g, enum clipboard_op op) {
 
 /* This is specific to Microsoft Windows and non-X11 compliant OS */
 static int fetch_qubes_clipboard_using_qrexec(Ghandles * g) {
+    struct stat statbuf;
     int ret;
+    uint32_t clipboard_file_xevent_time;
     struct clipboard_metadata metadata = {0};
 
     strcpy(metadata.vmname, g->vmname);
@@ -1269,8 +1272,38 @@ static int fetch_qubes_clipboard_using_qrexec(Ghandles * g) {
         PROTOCOL_VERSION_MAJOR, PROTOCOL_VERSION_MINOR);
 
     inter_appviewer_lock(g, 1);
+    switch (get_clipboard_xevent_timestamp(g->log_level > 0, &clipboard_file_xevent_time)) {
+        case METADATA_NO_FILE:
+            /* no other operation happened yet */
+            break;
+        case METADATA_ERROR:
+            /* error already logged */
+            inter_appviewer_lock(g, 0);
+            return 0;
+        case METADATA_OKAY:
+            /* X11 time is just 32-bit miliseconds counter, which make it wrap
+             * every ~50 days - something that is realistic. Handle that
+             * wrapping too. */
+            if (clipboard_file_xevent_time - g->last_copy_xevent_time < (1U<<31)) {
+                fprintf(stderr,
+                    "qrexec clipboard copy after some other clipboard op, discarding\n");
+                inter_appviewer_lock(g, 0);
+                return 0;
+            }
+    }
     ret = run_clipboard_rpc(g, CLIPBOARD_COPY);
     if (ret) {
+        if (truncate(QUBES_CLIPBOARD_IMAGE_FILENAME, 0) && errno != ENOENT) {
+            show_error_message(g, "secure copy: failed to truncate file " QUBES_CLIPBOARD_IMAGE_FILENAME);
+            ret = 0;
+        } else if (stat(QUBES_CLIPBOARD_FILENAME, &statbuf) ||
+                   statbuf.st_size < 0 || statbuf.st_size > INT_MAX) {
+            show_error_message(g, "secure copy: failed to get status of " QUBES_CLIPBOARD_FILENAME);
+            ret = 0;
+        }
+    }
+    if (ret) {
+        metadata.sent_size = (unsigned int)statbuf.st_size;
         save_clipboard_source_vmname(g->vmname);
         save_clipboard_file_xevent_timestamp(g->last_copy_xevent_time);
         metadata.successful = true;
