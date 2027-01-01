@@ -23,6 +23,7 @@ struct userdata {
     pa_context *context;
     pa_stream *play_stream;
     pa_stream *rec_stream;
+    size_t rec_buffer_index; // next byte to send of the peeked fragment
     char *play_device;
     char *rec_device;
 

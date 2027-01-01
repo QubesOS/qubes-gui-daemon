@@ -355,7 +355,7 @@ static void stream_write_callback(pa_stream *s, size_t length, void *userdata) {
 
 static void send_rec_data(pa_stream *s, struct userdata *u, bool discard_overrun) {
     const void *rec_buffer;
-    size_t rec_buffer_length, rec_buffer_index = 0;
+    size_t rec_buffer_length;
     int l, vchan_buffer_space;
 
     assert(u);
@@ -365,45 +365,49 @@ static void send_rec_data(pa_stream *s, struct userdata *u, bool discard_overrun
 
     assert(s);
 
-    if (pa_stream_readable_size(s) <= 0)
-        return;
-
-    if (pa_stream_peek(s, &rec_buffer, &rec_buffer_length) < 0) {
-        pacat_log("pa_stream_peek failed");
-        quit(u, 1);
-        return;
-    }
-    if (!rec_buffer)
-        return;
-
-    if (u->never_block) {
-        if ((vchan_buffer_space = libvchan_buffer_space(u->rec_ctrl)) < 0) {
-            pacat_log("libvchan_buffer_space failed");
+    while (pa_stream_readable_size(s) > 0) {
+        if (pa_stream_peek(s, &rec_buffer, &rec_buffer_length) < 0) {
+            pacat_log("pa_stream_peek failed");
             quit(u, 1);
             return;
         }
+        if (!rec_buffer)
+            return;
+        assert(u->rec_buffer_index < rec_buffer_length);
+        rec_buffer_length -= u->rec_buffer_index;
 
-        if (rec_buffer_length > (size_t)vchan_buffer_space) {
-            if (!discard_overrun)
+        if (u->never_block) {
+            if ((vchan_buffer_space = libvchan_buffer_space(u->rec_ctrl)) < 0) {
+                pacat_log("libvchan_buffer_space failed");
+                quit(u, 1);
                 return;
-            size_t bytes_to_discard = rec_buffer_length - (size_t)vchan_buffer_space;
-            pacat_log("Overrun: discarding %zu bytes", bytes_to_discard);
-            rec_buffer += bytes_to_discard;
-            rec_buffer_length = (size_t)vchan_buffer_space;
-        }
-    }
+            }
 
-    while (rec_buffer_length > 0) {
-        /* can block if u->never_block is not set */
-        if ((l=libvchan_write(u->rec_ctrl, rec_buffer + rec_buffer_index, rec_buffer_length)) < 0) {
-            pacat_log("libvchan_write failed: return value %d", l);
-            quit(u, 1);
-            return;
+            if (rec_buffer_length > (size_t)vchan_buffer_space) {
+                if (!discard_overrun)
+                    return;
+                size_t bytes_to_discard = rec_buffer_length - (size_t)vchan_buffer_space;
+                pacat_log("Overrun: discarding %zu bytes", bytes_to_discard);
+                u->rec_buffer_index += bytes_to_discard;
+                rec_buffer_length = (size_t)vchan_buffer_space;
+            }
         }
-        rec_buffer_length -= l;
-        rec_buffer_index += l;
+
+        while (rec_buffer_length > 0) {
+            if ((l=libvchan_write(u->rec_ctrl, rec_buffer + u->rec_buffer_index, rec_buffer_length)) < 0) {
+                pacat_log("libvchan_write failed: return value %d", l);
+                quit(u, 1);
+                return;
+            }
+            /* vchan full: vchan_rec_callback() continues when the qube reads */
+            if (l == 0)
+                return;
+            rec_buffer_length -= l;
+            u->rec_buffer_index += l;
+        }
+        u->rec_buffer_index = 0;
+        pa_stream_drop(s);
     }
-    pa_stream_drop(s);
 }
 
 /* This is called whenever new data may be available */
@@ -677,6 +681,7 @@ static bool connect_disconnect_rec_stream_locked(
 
         /* setup recording stream */
         assert(!u->rec_stream);
+        u->rec_buffer_index = 0;
 
         if (!(u->rec_stream = pa_stream_new_with_proplist(u->context, "record", &sample_spec, &u->channel_map, u->proplist))) {
             pacat_log("rec pa_stream_new() failed: %s", pa_strerror(pa_context_errno(u->context)));
@@ -1095,7 +1100,8 @@ static void vchan_play_async_connect(pa_mainloop_api *UNUSED(a),
 
     assert(e == u->play_ctrl_event);
 
-    ret = libvchan_client_init_async_finish(u->play_ctrl, true);
+    /* non-blocking, so that a read does not wait for the qube */
+    ret = libvchan_client_init_async_finish(u->play_ctrl, false);
     if (ret > 0)
         /* wait more */
         return;
@@ -1122,7 +1128,8 @@ static void vchan_rec_async_connect(pa_mainloop_api *UNUSED(a),
 
     assert(e == u->rec_ctrl_event);
 
-    ret = libvchan_client_init_async_finish(u->rec_ctrl, true);
+    /* non-blocking, so that send_rec_data() does not wait for the qube */
+    ret = libvchan_client_init_async_finish(u->rec_ctrl, false);
     if (ret > 0)
         /* wait more */
         return;
