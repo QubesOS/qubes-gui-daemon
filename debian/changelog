@@ -1,3 +1,10 @@
+qubes-gui-daemon (4.3.24-1) unstable; urgency=medium
+
+  [ faycalbaklouti ]
+  * xside: do not send held keys on focus during a grab
+
+ -- Marek Marczykowski-Górecki <marmarek@invisiblethingslab.com>  Fri, 01 Jan 2027 13:11:22 +0100
+
 qubes-gui-daemon (4.3.23-1) unstable; urgency=medium
 
   [ Totodile ]
