@@ -95,6 +95,15 @@ static uint8_t *mmap_mfns(struct shm_args_hdr *shm_args) {
     struct shm_args_mfns *shm_args_mfns = (struct shm_args_mfns *) (
             ((uint8_t *) shm_args) + sizeof(struct shm_args_hdr));
 
+#ifdef XENCTRL_HAS_XC_INTERFACE
+    if (!xc_hnd) {
+#else
+    if (xc_hnd < 0) {
+#endif
+        errno = EINVAL;
+        return NULL;
+    }
+
     pfntable = calloc(shm_args_mfns->count, sizeof(xen_pfn_t));
     if (!pfntable)
         return NULL;
@@ -515,8 +524,8 @@ static int try_init(void)
     xc_hnd = xc_interface_open();
     if (xc_hnd < 0) {
 #endif
-        perror("shmoverride xc_interface_open");
-        goto cleanup;  //allow it to run when not under Xen
+        /* Grant mappings use gntdev and do not need privcmd. */
+        perror("shmoverride xc_interface_open (MFN mappings disabled)");
     }
 
     xgt = xengnttab_open(NULL, 0);
