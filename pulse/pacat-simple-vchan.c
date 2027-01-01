@@ -160,6 +160,13 @@ static void context_drain_complete(pa_context*c, void *UNUSED(userdata)) {
     pa_context_disconnect(c);
 }
 
+static void stream_cork(pa_stream *s, int b) {
+    pa_operation *o = pa_stream_cork(s, b, NULL, NULL);
+
+    if (o)
+        pa_operation_unref(o);
+}
+
 /* Stream draining complete */
 static void stream_drain_complete(pa_stream*s, int success, void *userdata) {
     struct userdata *u = userdata;
@@ -334,7 +341,7 @@ static void playback_stream_drain_cb(pa_stream *s, int success, void *userdata) 
     if (space_in_vchan == 0) {
         pacat_log("Playback vchan empty and playback stream drained. Corking playback stream.");
         u->pending_play_cork = false;
-        pa_stream_cork(u->play_stream, 1, NULL, u);
+        stream_cork(u->play_stream, 1);
         u->play_corked = true;
     } else if (space_in_vchan < 0) {
         pacat_log("libvchan_data_ready() failed: return value %d", space_in_vchan);
@@ -466,7 +473,7 @@ static void vchan_rec_callback(pa_mainloop_api *UNUSED(a),
                 }
                 if (u->rec_allowed && !u->rec_stream_connect_in_progress) {
                     pacat_log("Recording start");
-                    pa_stream_cork(u->rec_stream, 0, NULL, u);
+                    stream_cork(u->rec_stream, 0);
                 } else if (!u->rec_allowed)
                     pacat_log("Recording requested but not allowed");
                 g_mutex_unlock(&u->prop_mutex);
@@ -479,12 +486,12 @@ static void vchan_rec_callback(pa_mainloop_api *UNUSED(a),
                 }
                 if (u->rec_allowed && !u->rec_stream_connect_in_progress) {
                     pacat_log("Recording stop");
-                    pa_stream_cork(u->rec_stream, 1, NULL, u);
+                    stream_cork(u->rec_stream, 1);
                 }
                 g_mutex_unlock(&u->prop_mutex);
                 break;
             case QUBES_PA_SINK_CORK_CMD:
-                if (pa_stream_is_corked(u->play_stream)) {
+                if (!u->play_stream || pa_stream_is_corked(u->play_stream)) {
                     /* store it in case the stream isn't connected yet */
                     u->play_corked = true;
                     pacat_log("Stream already corked");
@@ -506,7 +513,8 @@ static void vchan_rec_callback(pa_mainloop_api *UNUSED(a),
                  * operation is in progress is not safe
                  */
                 u->play_corked = false;
-                pa_stream_cork(u->play_stream, 0, NULL, u);
+                if (u->play_stream)
+                    stream_cork(u->play_stream, 0);
                 break;
             default:
                 break;
@@ -570,13 +578,13 @@ static void stream_state_callback(pa_stream *s, void *userdata) {
                 }
                 /* restore corked state after PA (re)connect */
                 if (u->play_corked)
-                    pa_stream_cork(u->play_stream, 1, NULL, u);
+                    stream_cork(u->play_stream, 1);
             }
             if (u->rec_stream == s) {
                 if (connect_disconnect_rec_stream(u, true, true)) {
                     if (u->rec_requested) {
                         pacat_log("Recording start");
-                        pa_stream_cork(u->rec_stream, 0, NULL, NULL);
+                        stream_cork(u->rec_stream, 0);
                     }
                 }
             }
